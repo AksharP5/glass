@@ -290,6 +290,10 @@ function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array, prefix = 
 
 /** One encoder per ordered stream. Only encode frames selected for transmission. */
 export function createEncoder() {
+  return createPacketEncoder(() => 0);
+}
+
+function createPacketEncoder(transferBudget: () => number) {
   const table = new Int32Array(65536);
   let previous: Uint8Array | undefined;
   let sequence = 0;
@@ -316,9 +320,10 @@ export function createEncoder() {
       if (current && reference) {
         const delta = patch(reference, current, table);
         const length = delta?.length ?? current.length;
-        // Rewriting codes costs a pass over the reference at each end.
-        // Reserve it for expensive updates between similarly sized scans.
-        if (length >= 4096 && Math.abs(current.length - reference.length) < current.length / 64) {
+        // A second pass at both ends can cost more than sending a small
+        // patch. Still try to rescue a full image after a change of codes.
+        const expensive = !delta || length > transferBudget();
+        if (expensive && length >= 4096 && Math.abs(current.length - reference.length) < current.length / 64) {
           const mapped = remap(reference, current, !delta);
           const smaller = mapped && patch(mapped.scan, current, table, mapped.prefix);
           if (smaller && smaller.length < length / 2) {
@@ -450,18 +455,21 @@ const MIN_CHUNK = 4096;
 const INITIAL_CHUNK = 32 * 1024;
 const MAX_CHUNK = 256 * 1024;
 const WINDOW = 5;
+const MIN_CHUNK_MS = 6;
+const MAX_IDLE_PROBES = 16;
 
-type Sent = {
+type Chunk = {
   time: number;
   length: number;
   limit: number;
   end?: "compact" | "regular";
-  followUp?: 1 | 2;
 };
+
+type Sent = Chunk | { time: number; samples: number } | { time: number; followUp: number };
+type Burst = { start: number; bytes: number; left: number; duration: number };
 
 /** Pipeline bounded chunks over an ordered connection with one reply per message. */
 export function createStreamSender(send: (chunk: Bytes) => void) {
-  const encoder = createEncoder();
   const flight: Sent[] = [];
   let pending: Uint8Array | undefined;
   let packet: Uint8Array | undefined;
@@ -470,7 +478,41 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
   let outstanding = 0;
   let limit = INITIAL_CHUNK;
   let rtt = 0;
-  let probe: { start: number; bytes: number; chunks: number } | undefined;
+  let burst: Burst | undefined;
+
+  const chunkTime = () => Math.max(MIN_CHUNK_MS, rtt / (WINDOW - 1));
+  const encoder = createPacketEncoder(() => limit * MIN_CHUNK_MS / chunkTime());
+
+  function measure({ bytes, duration }: Burst) {
+    // A few kilobytes often arrive in the same read as the probe. Don't
+    // let the scheduling of one small edit set the window for a scroll.
+    if (bytes < INITIAL_CHUNK && bytes < limit) return;
+    const estimate = bytes * chunkTime() / Math.max(0.1, duration - rtt);
+    limit = Math.max(MIN_CHUNK, Math.min(MAX_CHUNK, Math.round(estimate)));
+  }
+
+  function observeChunk(sent: Chunk, now: number) {
+    if (burst?.left) {
+      // Count only chunks that left before the first reply.
+      burst.bytes += sent.length;
+      burst.left--;
+      if (burst.left && !sent.end) return;
+      burst.left = 0;
+      burst.duration = now - burst.start;
+      measure(burst);
+      return;
+    }
+
+    // Sustained motion may leave no opening for a new probe.
+    if (sent.limit !== limit || sent.length < MIN_CHUNK) return;
+    burst = undefined;
+    const elapsed = now - sent.time;
+    if (elapsed > rtt + Math.max(12, rtt * 0.6)) {
+      limit = Math.max(MIN_CHUNK, Math.round(limit * 0.75));
+    } else if (sent.length === limit && elapsed < rtt + Math.max(5, rtt * 0.2)) {
+      limit = Math.min(MAX_CHUNK, Math.round(limit * 1.5));
+    }
+  }
 
   function pump() {
     if (pumping) return;
@@ -478,19 +520,28 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
     try {
       while (flight.length < WINDOW && outstanding < 3) {
         // Keep a third regular image replaceable unless it fits in a single write.
-        if (outstanding === 2 && pending && HEADER + pending.length > limit) return;
+        if (outstanding === 2 && (!packet || offset === 0)) {
+          const size = pending ? HEADER + pending.length : packet?.length ?? 0;
+          if (size > limit) return;
+        }
 
-        // Only preempt if even a full replacement costs less than finishing.
-        // The receiver can't use an abandoned packet as a reference.
-        if (pending && (!packet || HEADER + pending.length < packet.length - offset)) {
+        // An unsent refresh can always be replaced. Once a transfer starts,
+        // switch only if a full replacement costs less than finishing it.
+        if (pending && (!packet || offset === 0 || HEADER + pending.length < packet.length - offset)) {
           packet = packet ? encoder.refresh(pending) : encoder.encode(pending);
           pending = undefined;
           offset = 0;
         }
         if (!packet) return;
-        if (flight.length === 0 && offset === 0 && packet.length >= MIN_CHUNK) {
-          flight.push({ time: performance.now(), length: 0, limit });
+
+        // An idle probe may return before the next capture. Time the new
+        // burst separately so that early reply doesn't extend the window.
+        const idle = flight.length === 0 || (flight.length === 1 && "followUp" in flight[0]);
+        if (idle && offset === 0 && packet.length >= MIN_CHUNK) {
+          const samples = WINDOW - flight.length - 1;
+          flight.push({ time: performance.now(), samples });
           send(new Uint8Array());
+          if (pending) continue;
         }
 
         const remaining = packet.length - offset;
@@ -503,7 +554,7 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
         if (offset) chunk.set(packet.subarray(0, 4), 4);
         chunk.set(packet.subarray(offset, offset + length), header);
         offset += length;
-        let end: Sent["end"];
+        let end: Chunk["end"];
         if (offset === packet.length) {
           // One keystroke may change just a few hundred bytes of a large
           // screenshot. Count small, single-write patches only against WINDOW.
@@ -529,32 +580,26 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
     reply(message: "ack" | "refresh") {
       const sent = flight.shift();
       if (!sent) return;
-      if (sent.end === "regular") outstanding--;
       const now = performance.now();
       const elapsed = now - sent.time;
-      if (!sent.length) {
+      let probes: number | undefined;
+      if ("samples" in sent) {
+        // The first chunks can arrive with the probe, inflating its RTT.
+        rtt = rtt ? Math.min(rtt, elapsed) : elapsed;
+        burst = { start: sent.time, duration: 0, bytes: 0, left: sent.samples };
+      } else if ("followUp" in sent) {
+        // A lower idle RTT lets us correct a batched measurement.
+        const previous = rtt;
         rtt = elapsed;
-        if (!sent.followUp) probe = { start: now, bytes: 0, chunks: 0 };
-      } else if (probe) {
-        // Replies can arrive in batches. Measure the whole initial burst
-        // before sizing the chunks that cover one round trip.
-        probe.bytes += sent.length;
-        probe.chunks++;
-        if (sent.end || probe.chunks === WINDOW - 1) {
-          const target = Math.max(6, rtt / (WINDOW - 1));
-          const estimate = probe.bytes * target / Math.max(0.1, now - probe.start);
-          limit = Math.max(MIN_CHUNK, Math.min(MAX_CHUNK, Math.round(estimate)));
-          probe = undefined;
-        }
-      } else if (sent.limit === limit && sent.length >= MIN_CHUNK) {
-        // During sustained motion the stream may never idle for another
-        // probe. Slow replies matter even when a whole frame fits in a chunk.
-        if (elapsed > rtt + Math.max(12, rtt * 0.6)) {
-          limit = Math.max(MIN_CHUNK, Math.round(limit * 0.75));
-        } else if (sent.length === limit && elapsed < rtt + Math.max(5, rtt * 0.2)) {
-          limit = Math.min(MAX_CHUNK, Math.round(limit * 1.5));
-        }
+        if (burst && !burst.left && elapsed < previous) measure(burst);
+        burst = undefined;
+        probes = sent.followUp;
+      } else {
+        if (sent.end === "regular") outstanding--;
+        if (sent.end) probes = 0;
+        observeChunk(sent, now);
       }
+
       if (message === "refresh") {
         packet = encoder.refresh(pending);
         pending = undefined;
@@ -562,13 +607,12 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
       }
       pump();
 
-      // A long pause between writes can leave a high-latency connection
-      // starting cold. Sample the unloaded round trip twice, then go quiet.
-      if (!flight.length && elapsed >= 80 && (sent.end || sent.followUp === 1)) {
-        const followUp = sent.end ? 1 : 2;
-        flight.push({ time: now, length: 0, limit, followUp });
-        send(new Uint8Array());
-      }
+      // On a high-latency connection, a brief pause can cost a new burst
+      // several round trips. Keep sampling for a bounded number of replies.
+      if (packet || pending || flight.length || elapsed < 80) return;
+      if (probes === undefined || probes >= MAX_IDLE_PROBES) return;
+      flight.push({ time: now, followUp: probes + 1 });
+      send(new Uint8Array());
     },
   };
 }

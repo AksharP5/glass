@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import { setTimeout } from "node:timers/promises";
 import { createStreamDecoder, createStreamSender } from "@aksharp5/glass";
 
 function connection() {
@@ -111,12 +110,36 @@ test("a missing frame boundary cannot splice equal-sized images together", () =>
   assert.equal(decoder.decode(data.at(-1)), null);
 });
 
-test("slow replies trigger at most two idle probes without delaying a new image", async () => {
+test("an idle reply cannot commit the last chunk of an obsolete image early", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { sender, decoder, messages, drain } = connection();
+  sender.push(Uint8Array.of(0));
+  decoder.decode(messages.shift());
+  now += 150;
+  sender.reply("ack");
+
+  // Five chunks. The idle probe returns before the next capture is ready.
+  sender.push(new Uint8Array(160 * 1024 - 8));
+  assert.equal(messages.length, 5);
+  assert.equal(decoder.decode(messages.shift()), undefined);
+  now += 100;
+  sender.reply("ack");
+  const latest = Uint8Array.of(7);
+  sender.push(latest);
+  const frames = drain();
+  assert.equal(frames.length, 1);
+  assert.deepEqual(frames[0], latest);
+});
+
+test("a slow link stays active through a short pause, then goes quiet", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
   const { sender, decoder, messages } = connection();
   const image = Uint8Array.of(1, 2, 3);
   sender.push(image);
   assert.deepEqual(decoder.decode(messages.shift()), image);
-  await setTimeout(100);
+  now += 150;
   sender.reply("ack");
   assert.equal(messages.shift()?.length, 0);
 
@@ -125,12 +148,111 @@ test("slow replies trigger at most two idle probes without delaying a new image"
   assert.deepEqual(decoder.decode(messages.shift()), image);
   sender.reply("ack");
 
-  for (let i = 0; i < 2; i++) {
-    await setTimeout(100);
+  for (let i = 0; i < 16; i++) {
+    now += 150;
     sender.reply("ack");
     assert.equal(messages.shift()?.length, 0);
   }
-  await setTimeout(100);
+  now += 150;
   sender.reply("ack");
   assert.equal(messages.length, 0);
+
+  sender.push(image);
+  assert.deepEqual(decoder.decode(messages.shift()), image);
+  now += 5;
+  sender.reply("ack");
+  assert.equal(messages.length, 0);
+});
+
+test("a batched first reply doesn't let stale frames fill a slow link", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { sender, decoder, messages, drain } = connection();
+
+  // The first probe arrives with the entire image. An unloaded probe
+  // then shows that only 60 ms of that delay came from the round trip.
+  sender.push(new Uint8Array(108_000));
+  now += 350;
+  for (const chunk of messages.splice(0)) {
+    decoder.decode(chunk);
+    sender.reply("ack");
+  }
+  now += 60;
+  assert.equal(messages.shift().length, 0);
+  sender.reply("ack");
+
+  sender.push(new Uint8Array(109_000).fill(1));
+  sender.push(new Uint8Array(110_000).fill(2));
+  sender.push(Uint8Array.of(3));
+  assert.deepEqual(drain().map((frame) => frame[0]), [3]);
+});
+
+test("a small image arriving with its probe cannot commit the next large transfer", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { sender, messages, decoder, drain } = connection();
+  sender.push(new Uint8Array(8192));
+  now = 100;
+  for (const chunk of messages.splice(0)) {
+    decoder.decode(chunk);
+    sender.reply("ack");
+  }
+  sender.push(new Uint8Array(128 * 1024).fill(1));
+  sender.push(Uint8Array.of(2));
+  assert.deepEqual(drain().map((frame) => frame[0]), [2]);
+});
+
+test("a late fourth chunk doesn't slow down the next transfer", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const { sender, decoder, messages } = connection();
+  function acknowledge(at) {
+    now = at;
+    decoder.decode(messages.shift());
+    sender.reply("ack");
+  }
+  sender.push(Uint8Array.of(0));
+  acknowledge(100);
+  now = 110;
+  sender.push(new Uint8Array(100 * 1024));
+  // The idle probe and the new probe leave room for three chunks.
+  // The fourth waits for the first reply before it leaves the sender.
+  for (const at of [200, 210, 213, 216, 219, 301]) acknowledge(at);
+  sender.push(new Uint8Array(256 * 1024).fill(1));
+  // A fast link can deliver the next image without another round trip.
+  assert.equal(messages.map(decoder.decode).at(-1)?.length, 256 * 1024);
+});
+
+test("an unsent refresh uses the newest capture even if it is larger", () => {
+  const { sender, messages, drain } = connection();
+  const image = new Uint8Array(randomBytes(4096));
+  sender.push(image);
+  drain();
+  image[0] ^= 1;
+  sender.push(image);
+  for (const value of [1, 2, 3]) sender.push(Uint8Array.of(value));
+  sender.push(new Uint8Array(380_000));
+  const fresh = createStreamDecoder();
+  assert.equal(fresh.decode(messages.shift()), null);
+  sender.reply("refresh");
+  sender.push(new Uint8Array(410_000));
+  assert.deepEqual(drain().map((frame) => frame.length), [1, 1, 1, 410_000]);
+});
+
+test("synchronous replies send a waiting image before idle probes", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const decoder = createStreamDecoder();
+  const seen = [];
+  const sender = createStreamSender((chunk) => {
+    const frame = decoder.decode(chunk);
+    seen.push(frame?.[0]);
+    if (frame?.[0] === 1) {
+      sender.push(Uint8Array.of(2));
+      now += 100;
+    }
+    sender.reply("ack");
+  });
+  sender.push(Uint8Array.of(1));
+  assert.deepEqual(seen, [1, 2]);
 });
