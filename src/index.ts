@@ -7,6 +7,10 @@ const REMAPPED = 0x20000000;
 const MAX_BYTES = 8 * 1024 * 1024;
 const MIN_RUN = 16;
 
+// Slices are backed by ArrayBuffer. This also works with TypeScript
+// versions that predate generic typed arrays.
+type Bytes = ReturnType<Uint8Array["slice"]>;
+
 function checkSize(size: number) {
   if (size === 0 || size > MAX_BYTES) throw new RangeError("Invalid frame size");
 }
@@ -290,7 +294,7 @@ export function createEncoder() {
   let previous: Uint8Array | undefined;
   let sequence = 0;
 
-  function packet(frame: Uint8Array, delta?: Uint8Array<ArrayBuffer>, size = frame.length) {
+  function packet(frame: Uint8Array, delta?: Bytes, size = frame.length) {
     const bytes = delta ?? new Uint8Array(HEADER + frame.length);
     const view = new DataView(bytes.buffer);
     sequence = (sequence + 1) >>> 0;
@@ -301,7 +305,7 @@ export function createEncoder() {
   }
 
   return {
-    encode(frame: Uint8Array) {
+    encode(frame: Uint8Array): Bytes {
       checkSize(frame.length);
       const base = previous;
       previous = new Uint8Array(frame);
@@ -326,7 +330,7 @@ export function createEncoder() {
       return packet(frame, patch(base, frame, table));
     },
     /** Send this reply when a decoder loses its reference, even if capture is idle. */
-    refresh(frame?: Uint8Array) {
+    refresh(frame?: Uint8Array): Bytes {
       if (frame) {
         checkSize(frame.length);
         previous = new Uint8Array(frame);
@@ -378,7 +382,7 @@ export function createDecoder() {
   let sequence = 0;
   return {
     /** A null result requires a refresh. Malformed messages throw RangeError. */
-    decode(bytes: Uint8Array) {
+    decode(bytes: Uint8Array): Bytes | null {
       const view = viewOf(bytes);
       const next = view.getUint32(0);
       const flags = view.getUint32(4);
@@ -413,7 +417,7 @@ export function createDecoder() {
 }
 
 /** A one-frame send window for hosts without their own backpressure. */
-export function createSender(send: (packet: Uint8Array<ArrayBuffer>) => void) {
+export function createSender(send: (packet: Bytes) => void) {
   const encoder = createEncoder();
   let waiting = false;
   let pending: Uint8Array | undefined;
@@ -456,7 +460,7 @@ type Sent = {
 };
 
 /** Pipeline bounded chunks over an ordered connection with one reply per message. */
-export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => void) {
+export function createStreamSender(send: (chunk: Bytes) => void) {
   const encoder = createEncoder();
   const flight: Sent[] = [];
   let pending: Uint8Array | undefined;
@@ -586,7 +590,7 @@ export function createStreamDecoder() {
 
   return {
     /** Undefined means wait for more data. Null requests a new reference. */
-    decode(chunk: Uint8Array) {
+    decode(chunk: Uint8Array): Bytes | null | undefined {
       if (!chunk.length) return;
       const view = viewOf(chunk);
       const flags = view.getUint32(0);

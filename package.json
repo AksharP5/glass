@@ -9,6 +9,12 @@
     ".": "./dist/index.js",
     "./scroll": "./dist/scroll.js"
   },
+  "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "scroll": ["dist/scroll.d.ts"]
+    }
+  },
   "files": [
     "dist"
   ],
