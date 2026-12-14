@@ -73,7 +73,9 @@ Use a reliable, ordered connection. Create a fresh pair on reconnect and discard
 
 ## How it works
 
-A small edit can shift the remaining compressed bits out of byte alignment. Glass indexes short sequences from the previous image at all eight bit offsets. For compatible JPEG scans it removes escape bytes while matching and restores them on receipt. It verifies each match before sending copy instructions and literal bytes. If a patch would save less than 10%, the sender sends a full image.
+A small edit can shift the remaining compressed bits out of byte alignment. Glass indexes short sequences from the previous image at all eight bit offsets. For compatible JPEG scans it removes escape bytes while matching and restores them on receipt.
+
+Even one keystroke can change the Huffman codes throughout a JPEG. For similar baseline JPEGs, Glass can rewrite the previous scan with the new codes to find more matches. It verifies each match against the incoming bytes. If a patch would save less than 10%, the sender sends a full image.
 
 The stream sender times replies to adapt chunk size. It allows up to five messages awaiting acknowledgement. With two complete images in flight, it starts a third only if it fits in one chunk. When the queue empties after a slow reply, Glass can send up to two empty probes to measure the unloaded round trip. New images can go out immediately. There is no periodic keepalive.
 

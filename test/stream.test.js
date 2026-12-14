@@ -134,3 +134,41 @@ test("reuses shifted JPEG data across escapes and preserves marker bytes", () =>
   assert.deepEqual(decoder.decode(encoder.encode(restart)), restart);
   assert.deepEqual(decoder.decode(encoder.encode(shifted)), shifted);
 });
+
+test("reuses JPEG data when the encoder changes the luminance Huffman codes", () => {
+  // In this 512x512 JPEG, each block has three signed AC coefficients.
+  // Swapping the code assignments changes the scan but not the picture.
+  const signs = frame("coefficients").subarray(0, 4096);
+  function jpeg(swap) {
+    const zero = swap ? "01" : "00";
+    const one = swap ? "00" : "01";
+    let bits = "";
+    for (const byte of signs) {
+      bits += zero;
+      for (let i = 0; i < 3; i++) bits += one + ((byte >> i) & 1);
+      bits += zero + "0000";
+    }
+    const scan = bits.match(/.{8}/g).map((byte) => parseInt(byte, 2));
+    const luma = [0, 2, ...new Uint8Array(14), ...(swap ? [1, 0] : [0, 1])];
+    const chroma = [1, ...new Uint8Array(16)];
+    return Uint8Array.of(
+      255, 216,
+      255, 219, 0, 67, 0, ...new Uint8Array(64).fill(12),
+      255, 192, 0, 17, 8, 2, 0, 2, 0, 3, 1, 17, 0, 2, 17, 0, 3, 17, 0,
+      255, 196, 0, 21, 0, ...luma,
+      255, 196, 0, 21, 16, ...luma,
+      255, 196, 0, 20, 1, ...chroma,
+      255, 196, 0, 20, 17, ...chroma,
+      255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0, ...scan, 255, 217,
+    );
+  }
+
+  const encoder = createEncoder();
+  const decoder = createDecoder();
+  decoder.decode(encoder.encode(jpeg(false)));
+  const next = jpeg(true);
+  const update = encoder.encode(next);
+  assert.ok(update.length < next.length / 4);
+  assert.throws(() => decoder.decode(update.subarray(0, 96)), RangeError);
+  assert.deepEqual(decoder.decode(update), next);
+});

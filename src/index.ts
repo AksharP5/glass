@@ -1,8 +1,9 @@
-// A packet starts with its sequence number and byte count. The two high
-// bits of the count indicate a patch and whether it copies unescaped data.
+// A packet starts with its sequence number and byte count. The high bits
+// of the count describe which representation of the reference to copy.
 const HEADER = 8;
 const PATCH = 0x80000000;
 const UNSTUFFED = 0x40000000;
+const REMAPPED = 0x20000000;
 const MAX_BYTES = 8 * 1024 * 1024;
 const MIN_RUN = 16;
 
@@ -58,7 +59,127 @@ function transformScan(bytes: Uint8Array, mode: "remove" | "restore") {
   return out.subarray(0, pos + 2);
 }
 
-function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array) {
+// A small edit can change the optimized Huffman codes for the whole JPEG.
+// Recognize the common baseline layout. Other layouts use ordinary matches.
+function jpegTables(bytes: Uint8Array) {
+  const tables: Uint8Array[] = [];
+  let blocks = 0;
+  for (let i = 2; i + 4 <= bytes.length;) {
+    const marker = bytes[i + 1];
+    const end = i + 2 + ((bytes[i + 2] << 8) | bytes[i + 3]);
+    if (bytes[i] !== 255 || end <= i + 4 || end > bytes.length || end > 2048) return;
+    if (marker === 0xc0 && end === i + 19 && bytes[i + 9] === 3) {
+      const sampling = bytes[i + 11];
+      blocks = (sampling >>> 4) * (sampling & 15);
+    }
+    if (marker === 0xc4) {
+      if (bytes[i + 4] !== [0, 16, 1, 17][tables.length]) return;
+      tables.push(bytes.subarray(i + 5, end));
+    }
+    if (marker === 0xda) {
+      if (tables.length === 4 && [1, 2, 4].includes(blocks)) return { tables, blocks, end };
+      return;
+    }
+    i = end;
+  }
+}
+
+// Short codes share a 10-bit lookup. Reserve a full 16 bits of lookahead
+// for the final 16 prefixes, where the longer codes usually fall.
+function codeIndex(bits: number) {
+  return bits < 0xfc00 ? bits >>> 6 : bits - 0xf800;
+}
+
+function huffman(data: Uint8Array, mode: "read" | "write") {
+  const table = new Uint32Array(mode === "write" ? 256 : 2048);
+  let code = 0;
+  let pos = 16;
+  for (let width = 1; width <= 16; width++) {
+    for (let i = 0; i < data[width - 1]; i++) {
+      if (pos >= data.length || code >= 1 << width) return;
+      const symbol = data[pos++];
+      if (mode === "write") {
+        table[symbol] = (width << 16) | code;
+      } else {
+        const start = codeIndex(code << (16 - width));
+        const end = codeIndex((code + 1) << (16 - width));
+        if (start >= end) return;
+        table.fill((width << 8) | symbol, start, end);
+      }
+      code++;
+    }
+    code <<= 1;
+  }
+  if (pos === data.length) return table;
+}
+
+function remap(base: Uint8Array, target: Uint8Array, requireStableChroma = false) {
+  const before = jpegTables(base);
+  const after = jpegTables(target);
+  if (!before || !after || before.blocks !== after.blocks) return;
+
+  // A small text edit can change every luminance code. A change in the
+  // chroma codes too, with no useful matches, usually means a new scene.
+  let changed = false;
+  for (const [i, data] of before.tables.entries()) {
+    const next = after.tables[i];
+    if (data.length === next.length && data.every((v, j) => v === next[j])) continue;
+    if (i >= 2 && requireStableChroma) return;
+    changed = true;
+  }
+  if (!changed) return;
+
+  const symbols: Uint32Array[] = [];
+  const codes: Uint32Array[] = [];
+  for (const [i, data] of before.tables.entries()) {
+    const read = huffman(data, "read");
+    const write = huffman(after.tables[i], "write");
+    if (!read || !write) return;
+    symbols.push(read);
+    codes.push(write);
+  }
+
+  // This temporary dictionary can omit the tail or contain symbols absent
+  // from the target. Only verified byte matches will become copies.
+  const out = new Uint8Array(base.length + Math.floor(base.length / 16));
+  let pos = 0;
+  let bits = 0;
+  let buffered = 0;
+  let block = 0;
+  let coefficient = 0;
+  for (let bit = before.end * 8; bit < (base.length - 2) * 8 - 7;) {
+    const table = (block < before.blocks ? 0 : 2) + (coefficient ? 1 : 0);
+    const window = word(base, bit >>> 3) << (bit & 7);
+    const entry = symbols[table][codeIndex(window >>> 16)];
+    const symbol = entry & 255;
+    const extra = symbol & 15;
+    let width = (entry >>> 8) + extra;
+    if (!entry || width + (bit & 7) > 32) return;
+    let value = window >>> (32 - width);
+    bit += width;
+    const replacement = codes[table][symbol];
+    if (replacement) {
+      value = ((replacement & 65535) << extra) | (value & ((1 << extra) - 1));
+      width = (replacement >>> 16) + extra;
+    }
+    if (width + buffered > 32 || pos + 4 > out.length) return;
+    bits = (bits << width) | value;
+    buffered += width;
+    while (buffered >= 8) {
+      buffered -= 8;
+      out[pos++] = bits >>> buffered;
+    }
+    // A zero AC symbol ends the block. The high nibble counts skipped zeros.
+    coefficient = coefficient !== 0 && symbol === 0 ? 64 : coefficient + (symbol >>> 4) + 1;
+    if (coefficient >= 64) {
+      coefficient = 0;
+      if (++block === before.blocks + 2) block = 0;
+    }
+  }
+  return { scan: out.subarray(0, pos), prefix: after.end };
+}
+
+function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array, prefix = 0) {
   // A small edit in a variable-length code can move every following bit.
   // Index all eight alignments at sparse anchors, then verify every match.
   table.fill(-1);
@@ -89,10 +210,12 @@ function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array) {
   if (hits < 2) return;
 
   const budget = Math.floor(frame.length * 0.9);
+  if (prefix >= budget) return;
   const out = new Uint8Array(HEADER + budget);
   const view = new DataView(out.buffer);
-  let pos = HEADER;
-  let start = 0;
+  if (prefix) out.set(frame.subarray(0, prefix), HEADER);
+  let pos = HEADER + prefix;
+  let start = prefix;
 
   // Negative lengths introduce raw bytes. Positive lengths copy from a bit offset.
   function literal(end: number) {
@@ -102,7 +225,7 @@ function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array) {
     pos += 4 + end - start;
   }
 
-  for (let j = 0; j + MIN_RUN <= frame.length;) {
+  for (let j = prefix; j + MIN_RUN <= frame.length;) {
     const offset = table[hash(word(frame, j))];
     if (offset < 0) {
       j++;
@@ -162,7 +285,18 @@ export function createEncoder() {
       const current = transformScan(frame, "remove");
       const reference = current && transformScan(base, "remove");
       if (current && reference) {
-        return packet(frame, patch(reference, current, table), UNSTUFFED | current.length);
+        const delta = patch(reference, current, table);
+        const length = delta?.length ?? current.length;
+        // Rewriting codes costs a pass over the reference at each end.
+        // Reserve it for expensive updates between similarly sized scans.
+        if (length >= 4096 && Math.abs(current.length - reference.length) < current.length / 64) {
+          const mapped = remap(reference, current, !delta);
+          const smaller = mapped && patch(mapped.scan, current, table, mapped.prefix);
+          if (smaller && smaller.length < length / 2) {
+            return packet(frame, smaller, REMAPPED | UNSTUFFED | current.length);
+          }
+        }
+        return packet(frame, delta, UNSTUFFED | current.length);
       }
       return packet(frame, patch(base, frame, table));
     },
@@ -178,10 +312,11 @@ export function createEncoder() {
   };
 }
 
-function apply(view: DataView, base: Uint8Array, size: number) {
+function apply(view: DataView, base: Uint8Array, size: number, prefix = 0) {
   const frame = new Uint8Array(size);
-  let written = 0;
-  for (let pos = HEADER; pos < view.byteLength;) {
+  if (prefix) frame.set(new Uint8Array(view.buffer, view.byteOffset + HEADER, prefix));
+  let written = prefix;
+  for (let pos = HEADER + prefix; pos < view.byteLength;) {
     const run = view.getInt32(pos);
     pos += 4;
     if (!run || written + Math.abs(run) > size) throw new RangeError("Invalid run length");
@@ -218,8 +353,9 @@ export function createDecoder() {
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const next = view.getUint32(0);
       const flags = view.getUint32(4);
-      const size = flags & ~PATCH & ~UNSTUFFED;
+      const size = flags & ~(PATCH | UNSTUFFED | REMAPPED);
       checkSize(size);
+      if (flags & REMAPPED && !(flags & UNSTUFFED)) throw new RangeError("Invalid JPEG flags");
       if (flags & PATCH) {
         if (bytes.length >= HEADER + size) throw new RangeError("Oversized patch");
         if (!previous || next !== (sequence + 1) >>> 0) {
@@ -229,7 +365,9 @@ export function createDecoder() {
         if (flags & UNSTUFFED) {
           const base = transformScan(previous, "remove");
           if (!base) throw new RangeError("Invalid JPEG reference");
-          const image = transformScan(apply(view, base, size), "restore");
+          const mapped = flags & REMAPPED ? remap(base, bytes.subarray(HEADER)) : undefined;
+          if (flags & REMAPPED && !mapped) throw new RangeError("Invalid JPEG tables");
+          const image = transformScan(apply(view, mapped?.scan ?? base, size, mapped?.prefix), "restore");
           if (!image) throw new RangeError("Invalid JPEG patch");
           previous = image;
         } else {
