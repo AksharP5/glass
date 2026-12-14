@@ -52,8 +52,12 @@ function transformScan(bytes: Uint8Array, mode: "remove" | "restore") {
   const end = bytes.length - 2;
   let size = bytes.length;
   if (mode === "restore") {
-    for (let i = start; i < end; i++) {
-      if (bytes[i] === 255) size++;
+    // Skip long spans without escapes, but count clusters in one pass.
+    for (let i = bytes.indexOf(255, start); i >= 0 && i < end; i = bytes.indexOf(255, i)) {
+      const stop = Math.min(end, i + 16);
+      while (i < stop) {
+        if (bytes[i++] === 255) size++;
+      }
     }
     checkSize(size);
   }
