@@ -414,10 +414,17 @@ export function createSender(send: (packet: Uint8Array<ArrayBuffer>) => void) {
 
 const START = 0x80000000;
 const MIN_CHUNK = 4096;
+const INITIAL_CHUNK = 32 * 1024;
 const MAX_CHUNK = 256 * 1024;
 const WINDOW = 5;
 
-type Sent = { time: number; length: number; end: boolean; limit: number; followUp?: 1 | 2 };
+type Sent = {
+  time: number;
+  length: number;
+  limit: number;
+  end?: "compact" | "regular";
+  followUp?: 1 | 2;
+};
 
 /** Pipeline bounded chunks over an ordered connection with one reply per message. */
 export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => void) {
@@ -428,7 +435,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
   let offset = 0;
   let pumping = false;
   let outstanding = 0;
-  let limit = 32 * 1024;
+  let limit = INITIAL_CHUNK;
   let rtt = 0;
   let probe: { start: number; bytes: number; chunks: number } | undefined;
 
@@ -437,7 +444,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
     pumping = true;
     try {
       while (flight.length < WINDOW && outstanding < 3) {
-        // Keep a third image replaceable unless it fits in a single write.
+        // Keep a third regular image replaceable unless it fits in a single write.
         if (outstanding === 2 && pending && HEADER + pending.length > limit) return;
 
         // Only preempt if even a full replacement costs less than finishing.
@@ -449,7 +456,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
         }
         if (!packet) return;
         if (flight.length === 0 && offset === 0 && packet.length >= MIN_CHUNK) {
-          flight.push({ time: performance.now(), length: 0, end: false, limit });
+          flight.push({ time: performance.now(), length: 0, limit });
           send(new Uint8Array());
         }
 
@@ -463,11 +470,16 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
         if (offset) chunk.set(packet.subarray(0, 4), 4);
         chunk.set(packet.subarray(offset, offset + length), header);
         offset += length;
+        let end: Sent["end"];
         if (offset === packet.length) {
+          // One keystroke may change just a few hundred bytes of a large
+          // screenshot. Count small, single-write patches only against WINDOW.
+          const compact = offset === length && length <= INITIAL_CHUNK && (word(packet, 4) & PATCH) !== 0;
+          end = compact ? "compact" : "regular";
+          if (!compact) outstanding++;
           packet = undefined;
-          outstanding++;
         }
-        flight.push({ time: performance.now(), length, end: !packet, limit });
+        flight.push({ time: performance.now(), length, end, limit });
         send(chunk);
       }
     } finally {
@@ -484,7 +496,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
     reply(message: "ack" | "refresh") {
       const sent = flight.shift();
       if (!sent) return;
-      if (sent.end) outstanding--;
+      if (sent.end === "regular") outstanding--;
       const now = performance.now();
       const elapsed = now - sent.time;
       if (!sent.length) {
@@ -521,7 +533,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
       // starting cold. Sample the unloaded round trip twice, then go quiet.
       if (!flight.length && elapsed >= 80 && (sent.end || sent.followUp === 1)) {
         const followUp = sent.end ? 1 : 2;
-        flight.push({ time: now, length: 0, end: false, limit, followUp });
+        flight.push({ time: now, length: 0, limit, followUp });
         send(new Uint8Array());
       }
     },

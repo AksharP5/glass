@@ -46,6 +46,19 @@ test("a third image can go out immediately without queueing a large obsolete tra
   assert.deepEqual(drain(), images);
 });
 
+test("small edits can fill the send window even when the original image is large", () => {
+  const { messages, sender, drain } = connection();
+  const image = new Uint8Array(randomBytes(96 * 1024));
+  sender.push(image);
+  drain();
+  for (let i = 1; i <= 8; i++) {
+    image[0] = i;
+    sender.push(image);
+  }
+  assert.equal(messages.length, 5);
+  assert.deepEqual(drain().map((frame) => frame[0]), [1, 2, 3, 4, 5, 8]);
+});
+
 test("a stalled receiver bounds outstanding work and resumes with the newest capture", () => {
   const { messages, sender, drain } = connection();
   const image = new Uint8Array(randomBytes(192 * 1024));

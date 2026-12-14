@@ -77,7 +77,9 @@ A small edit can shift the remaining compressed bits out of byte alignment. Glas
 
 Even one keystroke can change the Huffman codes throughout a JPEG. For similar baseline JPEGs, Glass can rewrite the previous scan with the new codes to find more matches. It verifies each match against the incoming bytes. If a patch would save less than 10%, the sender sends a full image.
 
-The stream sender times replies to adapt chunk size. It allows up to five messages awaiting acknowledgement. With two complete images in flight, it starts a third only if it fits in one chunk. When the queue empties after a slow reply, Glass can send up to two empty probes to measure the unloaded round trip. New images can go out immediately. There is no periodic keepalive.
+The stream sender times replies to adapt chunk size. It allows up to five messages awaiting acknowledgement. Small patches that fit in one chunk of at most 32 KiB use this window directly. Other images have a second limit. With two in flight, the sender starts a third only if the full image fits in a single chunk.
+
+When the queue empties after a slow reply, Glass can send up to two empty probes to measure the unloaded round trip. New images can go out immediately. There is no periodic keepalive.
 
 When a newer full image is smaller than the unsent part of a packet, it can replace the partial transfer. The replacement always starts a new reference. Sending more intermediate images can use more bandwidth than waiting for each frame to arrive.
 
