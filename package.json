@@ -1,0 +1,23 @@
+{
+  "name": "@aksharp5/glass",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Reuse compressed image data across browser preview frames.",
+  "exports": "./dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/*.test.js",
+    "example": "npm run build && node example/server.js",
+    "prepare": "npm run build"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0",
+    "typescript": "5.9.3",
+    "ws": "8.23.2"
+  }
+}

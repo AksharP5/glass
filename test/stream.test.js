@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { test } from "node:test";
+import { createDecoder, createEncoder, createSender } from "../dist/index.js";
+
+function frame(seed) {
+  return new Uint8Array(createHash("shake256", { outputLength: 8192 }).update(seed).digest());
+}
+
+test("reuses unchanged bits even when an edit shifts every byte", () => {
+  const source = frame("initial");
+  const bits = Array.from(source, (byte) => byte.toString(2).padStart(8, "0")).join("");
+  for (let shift = 0; shift < 8; shift++) {
+    const encoder = createEncoder();
+    const decoder = createDecoder();
+    decoder.decode(encoder.encode(source));
+    const shifted = bits.slice(shift).match(/.{8}/g);
+    const image = Uint8Array.from(shifted, (byte) => parseInt(byte, 2));
+    const packet = encoder.encode(image);
+    assert.ok(packet.length < image.length / 4);
+    assert.deepEqual(decoder.decode(packet), image);
+  }
+});
+
+test("unrelated images pass through with bounded overhead and become references", () => {
+  const encoder = createEncoder();
+  const decoder = createDecoder();
+  decoder.decode(encoder.encode(frame("one")));
+  const next = frame("two");
+  const packet = encoder.encode(next);
+  assert.ok(packet.length <= next.length + 8);
+  assert.deepEqual(createDecoder().decode(packet), next);
+  assert.deepEqual(decoder.decode(packet), next);
+  const cropped = next.subarray(23, 6500);
+  const update = encoder.encode(cropped);
+  assert.ok(update.length < cropped.length);
+  assert.deepEqual(decoder.decode(update), cropped);
+});
+
+test("a dropped packet or new viewer can recover while capture is idle", () => {
+  const encoder = createEncoder();
+  const decoder = createDecoder();
+  const image = frame("page");
+  decoder.decode(encoder.encode(image));
+  image[200] ^= 1;
+  encoder.encode(image);
+  image[201] ^= 1;
+  const update = encoder.encode(image);
+  assert.equal(decoder.decode(update), null);
+  const joined = createDecoder();
+  assert.equal(joined.decode(update), null);
+  const full = encoder.refresh();
+  assert.deepEqual(joined.decode(full), image);
+  assert.deepEqual(decoder.decode(full), image);
+  image[202] ^= 1;
+  assert.deepEqual(decoder.decode(encoder.encode(image)), image);
+});
+
+test("reused capture buffers, sliced packets and detached output cannot change the reference", () => {
+  const encoder = createEncoder();
+  const decoder = createDecoder();
+  const original = frame("recycled");
+  const scratch = Buffer.from(original);
+  const first = encoder.encode(scratch);
+  scratch.fill(0);
+  const decoded = decoder.decode(first);
+  structuredClone(decoded, { transfer: [decoded.buffer] });
+  first.fill(0);
+  original.fill(1, 300, 345);
+  const packet = encoder.encode(original);
+  assert.ok(packet.length < original.length);
+  const padded = Buffer.concat([Buffer.alloc(5), packet]);
+  assert.deepEqual(decoder.decode(padded.subarray(5)), original);
+});
+
+test("rejects truncated packets, oversized frames and out-of-bounds references", () => {
+  const encoder = createEncoder();
+  const decoder = createDecoder();
+  const input = frame("bounds");
+  const full = encoder.encode(input);
+  assert.throws(() => decoder.decode(full.subarray(0, -1)), RangeError);
+  assert.throws(() => encoder.encode(new Uint8Array(8 * 1024 * 1024 + 1)), RangeError);
+  decoder.decode(full);
+  const update = encoder.encode(input);
+  assert.throws(() => decoder.decode(update.subarray(0, -1)), RangeError);
+  const invalid = update.slice();
+  new DataView(invalid.buffer).setUint32(12, input.length * 8);
+  assert.throws(() => decoder.decode(invalid), RangeError);
+  assert.deepEqual(decoder.decode(update), input);
+});
+
+test("a stalled viewer gets only the most recent waiting frame, including on refresh", () => {
+  const packets = [];
+  const sender = createSender((packet) => packets.push(packet));
+  const decoder = createDecoder();
+  const image = frame("live");
+  sender.push(image);
+  for (let i = 1; i <= 20; i++) {
+    image[i] = i;
+    sender.push(image);
+  }
+  const latest = image.slice();
+  image.fill(0);
+  assert.equal(packets.length, 1);
+  assert.deepEqual(decoder.decode(packets[0]), frame("live"));
+  sender.reply("ack");
+  assert.deepEqual(decoder.decode(packets[1]), latest);
+  latest[70] ^= 1;
+  sender.push(latest);
+  sender.reply("refresh");
+  assert.deepEqual(createDecoder().decode(packets[2]), latest);
+  sender.reply("ack");
+  assert.equal(packets.length, 3);
+});

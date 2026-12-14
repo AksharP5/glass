@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Field notes</title>
+<style>
+  :root { color-scheme: light dark; font: 20px/1.6 system-ui; color: light-dark(#21372f,#dce7db); background: light-dark(#f6f5ec,#19241f) }
+  body { max-width: 840px; margin: 56px auto; }
+  h1 { font: 56px Georgia, serif; margin: 0 0 28px; }
+  textarea { box-sizing: border-box; width: 100%; padding: 16px; font: inherit; background: transparent; border: 1px solid #85998c; resize: none; }
+  label { display: flex; gap: 18px; padding: 15px 0; border-bottom: 1px solid #85998c66; cursor: pointer; }
+  input { width: 21px; accent-color: #39745a; }
+  label:has(:checked) { text-decoration: line-through; opacity: .6; }
+</style>
+<h1>Field notes</h1>
+<textarea autofocus rows="3" placeholder="Write a note" aria-label="Note"></textarea>
+<h2>Weekend packing list</h2>
+<script>
+  for (const item of ["Trail map", "Compass", "Water bottles", "Rain jacket", "Notebook", "Pencils", "Lunch", "Headlamp", "Spare batteries", "Sunglasses", "Wool socks", "Binoculars"]) {
+    const row = document.createElement("label");
+    row.innerHTML = '<input type="checkbox">' + item;
+    document.body.append(row);
+  }
+</script>
+</html>

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glass preview</title>
+<style>
+  body { margin: 0; background: #171919; display: grid; min-height: 100dvh; place-items: center; color: white; font: 16px system-ui }
+  canvas { width: min(100vw, 152.78dvh, 1100px); display: block; }
+</style>
+<canvas width="1100" height="720" aria-label="Remote notebook"></canvas>
+<script type="module">
+  import { createDecoder } from "/glass.js";
+
+  const canvas = document.querySelector("canvas");
+  const context = canvas.getContext("2d");
+  const decoder = createDecoder();
+  const socket = new WebSocket("ws://" + location.host);
+  socket.binaryType = "arraybuffer";
+  socket.onclose = () => {
+    document.body.textContent = "Disconnected. Reload to start a new preview.";
+  };
+  socket.onmessage = async ({ data }) => {
+    try {
+      const jpeg = decoder.decode(new Uint8Array(data));
+      if (!jpeg) return socket.send("refresh");
+      const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
+      if (socket.readyState === WebSocket.OPEN) {
+        context.drawImage(bitmap, 0, 0);
+        socket.send("ack");
+      }
+      bitmap.close();
+    } catch (error) {
+      console.error(error);
+      socket.close();
+    }
+  };
+
+  canvas.onclick = (event) => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.floor((event.clientX - rect.left) * canvas.width / rect.width);
+    const y = Math.floor((event.clientY - rect.top) * canvas.height / rect.height);
+    socket.send("click:" + x + "," + y);
+  };
+  canvas.onwheel = (event) => {
+    event.preventDefault();
+    if (socket.readyState !== WebSocket.OPEN) return;
+    socket.send("scroll:" + Math.round(event.deltaY));
+  };
+  document.onkeydown = (event) => {
+    if (event.metaKey || event.altKey || event.ctrlKey || socket.readyState !== WebSocket.OPEN) return;
+    if (event.key.length === 1) socket.send("text:" + event.key);
+    else if (["Enter", "Backspace", "ArrowLeft", "ArrowRight"].includes(event.key)) socket.send(event.key);
+    else return;
+    event.preventDefault();
+  };
+</script>
+</html>
