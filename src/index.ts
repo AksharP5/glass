@@ -204,12 +204,14 @@ function remap(base: Uint8Array, target: Uint8Array, requireStableChroma = false
 }
 
 function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array, prefix = 0) {
-  // A small edit in a variable-length code can move every following bit.
-  // Index all eight alignments at sparse anchors, then verify every match.
+  // Index all eight bit alignments. Spread the samples out for large
+  // images so the end of the scan doesn't evict most of the beginning.
   const source = viewOf(base);
   const target = viewOf(frame);
+  const stride = Math.max(32, Math.ceil(base.length * 8 / table.length));
   table.fill(-1);
-  for (let i = 0; i + 5 <= base.length; i += 32) {
+  function index(i: number) {
+    if (i + 5 > base.length) return;
     let bits = source.getInt32(i);
     for (let shift = 0; shift < 8; shift++) {
       table[hash(bits)] = i * 8 + shift;
@@ -217,17 +219,19 @@ function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array, prefix = 
     }
   }
 
+  for (let i = 0; i < base.length; i += stride) index(i);
+
   // Unrelated frames rarely share even two of these windows. Avoid a
   // full scan and a temporary output buffer during sustained motion.
+  const span = Math.min(stride + MIN_RUN, frame.length - MIN_RUN);
   let hits = 0;
   for (let sample = 0; sample < 12 && hits < 2; sample++) {
-    const at = Math.floor(((sample + 0.5) * (frame.length - 64)) / 12);
-    for (let j = at; j < at + 48; j++) {
+    const at = Math.floor(((sample + 0.5) * (frame.length - span - MIN_RUN)) / 12);
+    for (let j = at; j < at + span; j++) {
       const offset = table[hash(target.getInt32(j))];
       if (offset < 0) continue;
       const i = offset >>> 3;
-      const shift = offset & 7;
-      if (frame[j] === shifted(base, i, shift) && frame[j + 1] === shifted(base, i + 1, shift)) {
+      if (i + 9 <= base.length && target.getInt32(j + 4) === shiftedWord(source, i + 4, offset & 7)) {
         hits++;
         break;
       }
@@ -280,6 +284,12 @@ function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array, prefix = 
     view.setInt32(pos, end - j);
     view.setUint32(pos + 4, i * 8 + shift);
     pos += 8;
+    // A changed code often interrupts a match for only a few bytes.
+    // Look nearby before waiting for the next widely spaced sample.
+    if (stride > 32) {
+      const next = (offset >>> 3) + length;
+      for (let gap = 4; gap < stride; gap *= 4) index(next + gap);
+    }
     j = start = end;
   }
 
@@ -322,7 +332,7 @@ function createPacketEncoder(transferBudget: () => number) {
         const length = delta?.length ?? current.length;
         // A second pass at both ends can cost more than sending a small
         // patch. Still try to rescue a full image after a change of codes.
-        const expensive = !delta || length > transferBudget();
+        const expensive = !delta || length > Math.max(current.length / 64, transferBudget());
         if (expensive && length >= 4096 && Math.abs(current.length - reference.length) < current.length / 64) {
           const mapped = remap(reference, current, !delta);
           const smaller = mapped && patch(mapped.scan, current, table, mapped.prefix);

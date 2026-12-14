@@ -3,8 +3,8 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { createDecoder, createEncoder, createSender } from "@aksharp5/glass";
 
-function frame(seed) {
-  return new Uint8Array(createHash("shake256", { outputLength: 8192 }).update(seed).digest());
+function frame(seed, outputLength = 8192) {
+  return new Uint8Array(createHash("shake256", { outputLength }).update(seed).digest());
 }
 
 test("reuses unchanged bits even when an edit shifts every byte", () => {
@@ -171,4 +171,15 @@ test("reuses JPEG data when the encoder changes the luminance Huffman codes", ()
   assert.ok(update.length < next.length / 4);
   assert.throws(() => decoder.decode(update.subarray(0, 96)), RangeError);
   assert.deepEqual(decoder.decode(update), next);
+});
+
+test("a small edit to a multi-megabyte capture still reuses the surrounding data", () => {
+  const encoder = createEncoder();
+  const decoder = createDecoder();
+  const image = frame("moving reference", 3 * 1024 * 1024);
+  decoder.decode(encoder.encode(image));
+  image[80] ^= 1;
+  const update = encoder.encode(image);
+  assert.ok(update.length < image.length / 100);
+  assert.deepEqual(decoder.decode(update), image);
 });
