@@ -2,14 +2,14 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright-core";
 import { WebSocketServer } from "ws";
-import { createStreamSender } from "../dist/index.js";
+import { createStreamSender } from "@aksharp5/glass";
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM,
   args: ["--mute-audio"],
 });
 const viewer = await readFile(new URL("./viewer.html", import.meta.url));
-const library = await readFile(new URL("../dist/index.js", import.meta.url));
+const library = await readFile(new URL(import.meta.resolve("@aksharp5/glass")));
 const page = await readFile(new URL("./page.html", import.meta.url), "utf8");
 const server = createServer((req, res) => {
   if (req.url === "/glass.js") {

@@ -21,7 +21,9 @@ Set `CHROMIUM` to the executable path on your system. If you already have the ma
 
 ## Add to an existing preview
 
-Install from Git with `npm install github:AksharP5/glass`. There is no registry release. Pin the same commit at both ends. The wire format is experimental.
+Install from Git with `npm install github:AksharP5/glass`. The package includes JavaScript and TypeScript declarations and runs no install scripts. There is no registry release.
+
+The wire format is experimental. Pin the same commit at both ends by appending `#<commit>` to the Git dependency.
 
 Create a sender per viewer. This example uses a dedicated WebSocket and an existing Chromium screencast.
 
@@ -100,6 +102,8 @@ When the queue empties after a slow reply, Glass can send up to two empty probes
 
 When a newer full image is smaller than the unsent part of a packet, it can replace the partial transfer. The replacement always starts a new reference. Sending more intermediate images can use more bandwidth than waiting for each frame to arrive.
 
-Run `npm test` to build and test the library.
+## Development
+
+Edit the TypeScript in `src/` and run `npm test`. This rebuilds `dist/` and runs the tests. Commit the rebuilt files with your changes so Git installs work with build scripts disabled.
 
 [MIT license](LICENSE)

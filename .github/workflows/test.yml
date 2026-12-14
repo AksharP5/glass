@@ -14,4 +14,7 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
+      - run: mv dist "$RUNNER_TEMP/committed"
       - run: npm test
+      - name: Check the JavaScript and declarations installed from Git
+        run: diff -ru "$RUNNER_TEMP/committed" dist

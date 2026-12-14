@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
-import { createStreamDecoder, createStreamSender } from "../dist/index.js";
+import { createStreamDecoder, createStreamSender } from "@aksharp5/glass";
 
 function connection() {
   const messages = [];

@@ -15,8 +15,7 @@
   "scripts": {
     "build": "tsc",
     "test": "npm run build && node --test test/*.test.js",
-    "example": "npm run build && node example/server.js",
-    "prepare": "npm run build"
+    "example": "node example/server.js"
   },
   "devDependencies": {
     "playwright-core": "1.66.0",

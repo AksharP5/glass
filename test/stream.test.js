@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { createDecoder, createEncoder, createSender } from "../dist/index.js";
+import { createDecoder, createEncoder, createSender } from "@aksharp5/glass";
 
 function frame(seed) {
   return new Uint8Array(createHash("shake256", { outputLength: 8192 }).update(seed).digest());
