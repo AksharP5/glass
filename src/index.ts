@@ -273,3 +273,158 @@ export function createSender(send: (packet: Uint8Array<ArrayBuffer>) => void) {
     },
   };
 }
+
+const START = 0x80000000;
+const MIN_CHUNK = 4096;
+const MAX_CHUNK = 256 * 1024;
+const WINDOW = 5;
+
+type Sent = { time: number; length: number; end: boolean; limit: number };
+
+/** Pipeline bounded chunks over an ordered connection with one reply per message. */
+export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => void) {
+  const encoder = createEncoder();
+  const flight: Sent[] = [];
+  let pending: Uint8Array | undefined;
+  let packet: Uint8Array | undefined;
+  let offset = 0;
+  let pumping = false;
+  let outstanding = 0;
+  let limit = 16 * 1024;
+  let rtt = 0;
+  let probe: { start: number; bytes: number; chunks: number } | undefined;
+
+  function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (flight.length < WINDOW && outstanding < 2) {
+        // Only preempt if even a full replacement costs less than finishing.
+        // The receiver can't use an abandoned packet as a reference.
+        if (pending && (!packet || HEADER + pending.length < packet.length - offset)) {
+          packet = packet ? encoder.refresh(pending) : encoder.encode(pending);
+          pending = undefined;
+          offset = 0;
+        }
+        if (!packet) return;
+        if (flight.length === 0 && offset === 0 && packet.length >= MIN_CHUNK) {
+          flight.push({ time: performance.now(), length: 0, end: false, limit });
+          send(new Uint8Array());
+        }
+
+        const remaining = packet.length - offset;
+        const length = Math.min(remaining, limit);
+        // The first chunk contains the packet's sequence. Repeat it on
+        // continuations so equally sized tails cannot cross frame boundaries.
+        const header = offset ? 8 : 4;
+        const chunk = new Uint8Array(header + length);
+        new DataView(chunk.buffer).setUint32(0, remaining | (offset ? 0 : START));
+        if (offset) chunk.set(packet.subarray(0, 4), 4);
+        chunk.set(packet.subarray(offset, offset + length), header);
+        offset += length;
+        if (offset === packet.length) {
+          packet = undefined;
+          outstanding++;
+        }
+        flight.push({ time: performance.now(), length, end: !packet, limit });
+        send(chunk);
+      }
+    } finally {
+      pumping = false;
+    }
+  }
+
+  return {
+    push(frame: Uint8Array) {
+      checkSize(frame.length);
+      pending = new Uint8Array(frame);
+      pump();
+    },
+    reply(message: "ack" | "refresh") {
+      const sent = flight.shift();
+      if (!sent) return;
+      if (sent.end) outstanding--;
+      const now = performance.now();
+      const elapsed = now - sent.time;
+      if (!sent.length) {
+        rtt = elapsed;
+        probe = { start: now, bytes: 0, chunks: 0 };
+      } else if (probe) {
+        // Replies can arrive in batches. Measure the whole initial burst
+        // before sizing the chunks that cover one round trip.
+        probe.bytes += sent.length;
+        probe.chunks++;
+        if (sent.end || probe.chunks === WINDOW - 1) {
+          const target = Math.max(6, rtt / (WINDOW - 1));
+          const estimate = probe.bytes * target / Math.max(0.1, now - probe.start);
+          limit = Math.max(MIN_CHUNK, Math.min(MAX_CHUNK, Math.round(estimate)));
+          probe = undefined;
+        }
+      } else if (sent.limit === limit && sent.length >= MIN_CHUNK) {
+        // During sustained motion the stream may never idle for another
+        // probe. Slow replies matter even when a whole frame fits in a chunk.
+        if (elapsed > rtt + Math.max(12, rtt * 0.6)) {
+          limit = Math.max(MIN_CHUNK, limit >>> 1);
+        } else if (sent.length === limit && elapsed < rtt + Math.max(5, rtt * 0.2)) {
+          limit = Math.min(MAX_CHUNK, Math.round(limit * 1.5));
+        }
+      }
+      if (message === "refresh") {
+        packet = encoder.refresh(pending);
+        pending = undefined;
+        offset = 0;
+      }
+      pump();
+    },
+  };
+}
+
+/** Decode every chunk in arrival order, including empty latency probes. */
+export function createStreamDecoder() {
+  const decoder = createDecoder();
+  let packet: Uint8Array | undefined;
+  let offset = 0;
+  let recovering = false;
+
+  function finish(bytes: Uint8Array) {
+    const image = decoder.decode(bytes);
+    if (image) recovering = false;
+    else if (recovering) return;
+    else recovering = true;
+    return image;
+  }
+
+  return {
+    /** Undefined means wait for more data. Null requests a new reference. */
+    decode(chunk: Uint8Array) {
+      if (!chunk.length) return;
+      const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      const flags = view.getUint32(0);
+      const remaining = flags & ~START;
+      const first = (flags & START) !== 0;
+      const header = first ? 4 : 8;
+      const length = chunk.length - header;
+      if (length < (first ? 4 : 1) || length > MAX_CHUNK || length > remaining || remaining > MAX_BYTES + HEADER) {
+        throw new RangeError("Invalid chunk length");
+      }
+      if (first) {
+        if (remaining <= HEADER) throw new RangeError("Invalid packet length");
+        offset = 0;
+        packet = undefined;
+        if (remaining === length) return finish(chunk.subarray(header));
+        packet = new Uint8Array(remaining);
+      } else if (!packet || remaining !== packet.length - offset || view.getInt32(4) !== word(packet, 0)) {
+        packet = undefined;
+        if (recovering) return;
+        recovering = true;
+        return null;
+      }
+      packet.set(chunk.subarray(header), offset);
+      offset += length;
+      if (offset < packet.length) return;
+      const complete = packet;
+      packet = undefined;
+      return finish(complete);
+    },
+  };
+}

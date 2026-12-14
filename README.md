@@ -1,12 +1,14 @@
 # Glass
 
-Glass sends changes between consecutive browser screenshots over an ordered binary connection. The viewer recovers the exact JPEG that Chromium produced. It can keep using its existing image decoder, canvas and input coordinates.
+Glass streams browser screenshots over an ordered binary connection. The viewer recovers the exact JPEG that Chromium produced, so you can keep your image decoder, canvas and input coordinates. Glass has no runtime dependencies.
 
-Use Glass if you already send screenshots and much of the page stays still during edits. Continuous animation, video and irregular scrolling often leave little to reuse. Glass adds CPU work and can send a full image with an eight-byte header in those cases. It has no runtime dependencies.
+When a few characters change, Glass can reuse most of the previous image. When scrolling or animation changes the whole screen, it sends the new image in chunks. That lets the sender keep the link busy while limiting how much stale work gets queued.
+
+Glass works best for interactive pages with regions that stay still. For continuous video, expect little reuse and extra CPU work. The library never changes resolution, image quality or capture rate.
 
 ## Try it locally
 
-With Node.js 22 or newer and a local Chromium executable, run these commands from the checkout.
+Use Node.js 22 or newer and a local Chromium executable. From the checkout, run
 
 ```sh
 npm ci
@@ -19,62 +21,62 @@ Set `CHROMIUM` to the executable path on your system. If you already have the ma
 
 ## Add to an existing preview
 
-Install from Git with `npm install github:AksharP5/glass`. There is no registry release. Pin a commit for reproducible builds and use the same version at both ends.
+Install from Git with `npm install github:AksharP5/glass`. There is no registry release. Pin the same commit at both ends. The wire format is experimental.
 
-For a WebSocket dedicated to frames, create one sender per viewer. Pass it the JPEG bytes from your capture callback.
+Create a sender per viewer. This example uses a dedicated WebSocket and an existing Chromium screencast.
 
 ```js
-import { createSender } from "@aksharp5/glass";
+import { createStreamSender } from "@aksharp5/glass";
 
-const sender = createSender(packet => socket.send(packet));
+const sender = createStreamSender(chunk => socket.send(chunk));
 socket.on("message", data => {
   const reply = data.toString();
   if (reply === "ack" || reply === "refresh") sender.reply(reply);
 });
 
-// Inside the Page.screencastFrame handler
+// Inside your Page.screencastFrame handler
 sender.push(Buffer.from(frame.data, "base64"));
 ```
 
-Keep acknowledging capture events to Chromium. The viewer's reply controls a separate queue. While a packet is outstanding, the sender keeps only the newest waiting image.
+Keep acknowledging capture events to Chromium. The viewer's replies control a separate queue. The sender can send multiple messages per image, including an empty latency probe.
 
-In the browser, give the reconstructed bytes to your existing painter.
+In the browser, reconstruct every message in order. Reply once, synchronously, **including for empty messages**. Only complete images go to your painter.
 
 ```js
-import { createDecoder } from "@aksharp5/glass";
+import { createStreamDecoder } from "@aksharp5/glass";
 
-const decoder = createDecoder();
+const decoder = createStreamDecoder();
 socket.binaryType = "arraybuffer";
-socket.onmessage = async ({ data }) => {
+socket.onmessage = ({ data }) => {
   const jpeg = decoder.decode(new Uint8Array(data));
-  if (!jpeg) return socket.send("refresh");
-  await paint(jpeg);
-  socket.send("ack");
+  socket.send(jpeg === null ? "refresh" : "ack");
+  if (jpeg) painter.paint(jpeg);
 };
 ```
 
-Acknowledge once per packet. Waiting for paint bounds display work but limits throughput to one frame per round trip plus paint time. For an existing pipeline that already bounds decode work, you can acknowledge after reconstruction. See the [sender](example/server.js) and [viewer](example/viewer.html) for a complete example.
+An `undefined` result means the decoder needs more data. A `null` result requests a full reference. The sender can supply it even if capture has stopped.
 
-### If you already manage backpressure
+Keep one image decode in progress and only the newest waiting image. Skipping an obsolete paint is safe after reconstruction. See the [sender](example/server.js) and [viewer](example/viewer.html) for a working example with disconnect handling.
 
-Use `createEncoder()` in place of `createSender()`. Call `encoder.encode(jpeg)` only when you have selected an image for transmission. Send the returned `Uint8Array` as one binary message. The encoder queues nothing.
+## Other send policies
 
-- Drop obsolete captures **before** encoding. On the viewer, reconstruct every packet in order **before** skipping obsolete paints. A decoded image can be transferred to a worker without changing the reference.
-- If `decode` returns `null`, request a full frame. Send `encoder.refresh()` even if the page is now idle. To replace the reference with a new capture, use `encoder.refresh(jpeg)`.
-- Keep latency probes and other control messages separate. If you estimate available bandwidth, a quick acknowledgement of a tiny patch tells you little about how fast a full image will arrive.
+- **One image at a time.** Pair `createSender(send)` with `createDecoder()`. Use the same `push`, `reply` and `decode` calls. Each packet is one image. You can wait until paint to acknowledge it, at the cost of a round trip per image.
+- **Your own backpressure.** Pair `createEncoder()` with `createDecoder()`. Call `encoder.encode(jpeg)` only after selecting an image for transmission. Send the returned `Uint8Array` as one message. If the decoder returns `null`, send `encoder.refresh()` or `encoder.refresh(newJpeg)`. The encoder queues nothing.
 
-### Stream contract
+## Connection and memory limits
 
-Use a reliable, ordered connection. Create a fresh pair on reconnect and discard unfinished paints from the old connection. A resize needs no special handling. Size the canvas from the reconstructed image and map input to the remote viewport.
+Use a reliable, ordered connection. Create a fresh pair on reconnect and discard unfinished paints from the old connection. Size the canvas from the reconstructed image and map input to the remote viewport. A resize needs no reset.
 
-Each image must contain 1 byte to 8 MiB. Limit incoming messages to 8 MiB plus eight bytes. Invalid sizes or malformed runs throw `RangeError`. Close the connection on protocol errors, failed writes or a stalled peer. Sequence numbers detect gaps within a stream. They do not authenticate data or identify streams.
-
-The encoder and decoder each retain one image. The encoder also holds a 256 KiB lookup table. The optional sender can retain one more waiting image. Allow additional space for packet buffers and image decoding.
+- Each image must contain 1 byte to 8 MiB. Limit incoming stream messages to 256 KiB plus eight bytes. For the single-packet APIs the limit is 8 MiB plus eight bytes.
+- Invalid lengths and malformed copy instructions throw `RangeError`. Close the connection on protocol errors, failed writes or a stalled peer. Sequence numbers detect gaps within a stream. They do not authenticate data or identify streams.
+- Each end retains one reference. The encoder uses a 256 KiB lookup table. The stream sender can hold one unfinished packet and one waiting capture. The receiver assembles one packet at a time. Allow additional space for temporary buffers, the transport and decoded pixels.
 
 ## How it works
 
-In a JPEG, changing a few characters can shift the remaining compressed bits out of byte alignment. Glass indexes short sequences from the previous image at all eight bit offsets. It samples the new image, verifies candidate matches byte for byte, and sends copy instructions interleaved with literal bytes. A patch must save at least 10% of the payload. Otherwise the new image becomes a full reference. Glass never decodes pixels, changes quality or chooses a frame rate.
+A small edit can shift the remaining compressed bits out of byte alignment. Glass indexes short sequences from the previous image at all eight bit offsets. For compatible JPEG scans it removes escape bytes while matching and restores them on receipt. It verifies each match before sending copy instructions and literal bytes. If a patch would save less than 10%, the sender sends a full image.
 
-Run `npm test` to build and test the library. The wire format is experimental.
+The stream sender times replies to adapt chunk size. It allows up to five messages and two completed images awaiting acknowledgement. When a newer full image is smaller than the unsent part of a packet, it can replace the partial transfer. The replacement always starts a new reference. Sending more intermediate images can use more bandwidth than waiting for each frame to arrive.
+
+Run `npm test` to build and test the library.
 
 [MIT license](LICENSE)

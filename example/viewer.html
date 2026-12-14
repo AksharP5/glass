@@ -9,26 +9,34 @@
 </style>
 <canvas width="1100" height="720" aria-label="Remote notebook"></canvas>
 <script type="module">
-  import { createDecoder } from "/glass.js";
+  import { createStreamDecoder } from "/glass.js";
 
   const canvas = document.querySelector("canvas");
   const context = canvas.getContext("2d");
-  const decoder = createDecoder();
+  const decoder = createStreamDecoder();
   const socket = new WebSocket("ws://" + location.host);
   socket.binaryType = "arraybuffer";
   socket.onclose = () => {
     document.body.textContent = "Disconnected. Reload to start a new preview.";
   };
+  let painting = false;
+  let pending;
   socket.onmessage = async ({ data }) => {
     try {
       const jpeg = decoder.decode(new Uint8Array(data));
-      if (!jpeg) return socket.send("refresh");
-      const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
-      if (socket.readyState === WebSocket.OPEN) {
-        context.drawImage(bitmap, 0, 0);
-        socket.send("ack");
+      socket.send(jpeg === null ? "refresh" : "ack");
+      if (!jpeg) return;
+      pending = jpeg;
+      if (painting) return;
+      painting = true;
+      while (pending && socket.readyState === WebSocket.OPEN) {
+        const blob = new Blob([pending], { type: "image/jpeg" });
+        pending = undefined;
+        const bitmap = await createImageBitmap(blob);
+        if (socket.readyState === WebSocket.OPEN) context.drawImage(bitmap, 0, 0);
+        bitmap.close();
       }
-      bitmap.close();
+      painting = false;
     } catch (error) {
       console.error(error);
       socket.close();

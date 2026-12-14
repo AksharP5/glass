@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright-core";
 import { WebSocketServer } from "ws";
-import { createSender } from "../dist/index.js";
+import { createStreamSender } from "../dist/index.js";
 
 const browser = await chromium.launch({
   executablePath: process.env.CHROMIUM,
@@ -34,10 +34,16 @@ async function stream(socket) {
 
   await tab.setContent(page);
   const cdp = await tab.context().newCDPSession(tab);
-  const sender = createSender((packet) => {
-    if (socket.bufferedAmount > 0) return socket.terminate();
-    socket.send(packet);
-    deadline = setTimeout(() => socket.terminate(), 10_000);
+  let outstanding = 0;
+  function watchPeer() {
+    clearTimeout(deadline);
+    if (outstanding) deadline = setTimeout(() => socket.terminate(), 10_000);
+  }
+  const sender = createStreamSender((chunk) => {
+    if (socket.readyState !== socket.OPEN) return;
+    if (socket.bufferedAmount > 2 * 1024 * 1024) return socket.terminate();
+    socket.send(chunk);
+    if (++outstanding === 1) watchPeer();
   });
 
   cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
@@ -54,7 +60,9 @@ async function stream(socket) {
   socket.on("message", (bytes) => {
     const message = bytes.toString();
     if (message === "ack" || message === "refresh") {
-      clearTimeout(deadline);
+      if (!outstanding) return socket.close(1002);
+      outstanding--;
+      watchPeer();
       sender.reply(message);
     } else if (message.startsWith("text:")) {
       void tab.keyboard.insertText(message.slice(5)).catch(fail);
