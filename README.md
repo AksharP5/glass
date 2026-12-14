@@ -1,6 +1,6 @@
 # Glass
 
-Glass streams browser screenshots over an ordered binary connection. The viewer recovers the exact JPEG that Chromium produced, so you can keep your image decoder, canvas and input coordinates. Glass has no runtime dependencies.
+Glass streams browser screenshots over an ordered binary connection. The viewer recovers the exact JPEG you send, so you can keep your image decoder, canvas and input coordinates. Glass has no runtime dependencies.
 
 When a few characters change, Glass can reuse most of the previous image. When scrolling or animation changes the whole screen, it sends the new image in chunks. That lets the sender keep the link busy while limiting how much stale work gets queued.
 
@@ -57,6 +57,23 @@ socket.onmessage = ({ data }) => {
 An `undefined` result means the decoder needs more data. A `null` result requests a full reference. The sender can supply it even if capture has stopped.
 
 Keep one image decode in progress and only the newest waiting image. Skipping an obsolete paint is safe after reconstruction. See the [sender](example/server.js) and [viewer](example/viewer.html) for a working example with disconnect handling.
+
+## If you control JPEG encoding
+
+Skip this section for Chromium screencasts. If you have raw pixels, you can help Glass reuse content when the page scrolls by an arbitrary number of pixels.
+
+```js
+import { createScrollPadding } from "@aksharp5/glass/scroll";
+
+const padding = createScrollPadding(); // once per capture source
+const top = padding({ data, width, height }); // once per frame, before encoding
+```
+
+Pass tightly packed four-byte pixels, such as RGBA or BGRA. Prepend `top` copies of the first row and encode the full `width × (height + top)` image. Use fixed Huffman tables if your encoder supports them. Send the JPEG through the same sender.
+
+Keep the viewer canvas at the original viewport size. Draw with `context.drawImage(bitmap, 0, canvas.height - bitmap.height)` to clip the extra rows. Use this only when the viewer knows the viewport size for each frame.
+
+The helper samples each row and looks for matching content in the previous capture. It chooses 0 to 15 extra rows to keep that content aligned with JPEG coding units. It retains row fingerprints, never the pixels. A resize resets the alignment.
 
 ## Other send policies
 

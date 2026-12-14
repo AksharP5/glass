@@ -5,7 +5,10 @@
   "type": "module",
   "license": "MIT",
   "description": "Reuse compressed image data across browser preview frames.",
-  "exports": "./dist/index.js",
+  "exports": {
+    ".": "./dist/index.js",
+    "./scroll": "./dist/scroll.js"
+  },
   "files": [
     "dist"
   ],
