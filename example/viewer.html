@@ -6,8 +6,10 @@
 <style>
   body { margin: 0; background: #171919; display: grid; min-height: 100dvh; place-items: center; color: white; font: 16px system-ui }
   canvas { width: min(100vw, 152.78dvh, 1100px); display: block; }
+  textarea { position: fixed; top: 0; left: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 </style>
 <canvas width="1100" height="720" aria-label="Remote notebook"></canvas>
+<textarea autofocus aria-label="Type into the remote notebook" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
 <script type="module">
   import { createStreamDecoder } from "/glass.js";
 
@@ -43,24 +45,41 @@
     }
   };
 
-  canvas.onclick = (event) => {
-    if (socket.readyState !== WebSocket.OPEN) return;
+  const keyboard = document.querySelector("textarea");
+  function point(event) {
     const rect = canvas.getBoundingClientRect();
     const x = Math.floor((event.clientX - rect.left) * canvas.width / rect.width);
     const y = Math.floor((event.clientY - rect.top) * canvas.height / rect.height);
-    socket.send("click:" + x + "," + y);
+    return [Math.max(0, Math.min(canvas.width - 1, x)), Math.max(0, Math.min(canvas.height - 1, y))].join(",");
+  }
+  canvas.onclick = (event) => {
+    if (socket.readyState !== WebSocket.OPEN) return;
+    keyboard.focus({ preventScroll: true });
+    socket.send("click:" + point(event));
   };
   canvas.onwheel = (event) => {
     event.preventDefault();
     if (socket.readyState !== WebSocket.OPEN) return;
-    socket.send("scroll:" + Math.round(event.deltaY));
+    const unit = [1, 16, canvas.height][event.deltaMode];
+    const delta = Math.round(event.deltaY * unit);
+    if (delta) socket.send("scroll:" + point(event) + "," + delta);
   };
-  document.onkeydown = (event) => {
-    if (event.metaKey || event.altKey || event.ctrlKey || socket.readyState !== WebSocket.OPEN) return;
-    if (event.key.length === 1) socket.send("text:" + event.key);
-    else if (["Enter", "Backspace", "ArrowLeft", "ArrowRight"].includes(event.key)) socket.send(event.key);
-    else return;
+
+  // Let the browser finish dead keys and input method composition locally.
+  function commit() {
+    const text = keyboard.value;
+    keyboard.value = "";
+    if (text && socket.readyState === WebSocket.OPEN) socket.send("text:" + text);
+  }
+  keyboard.oninput = (event) => {
+    if (!event.isComposing) commit();
+  };
+  keyboard.addEventListener("compositionend", commit);
+  keyboard.onkeydown = (event) => {
+    if (event.isComposing || event.metaKey || event.altKey || event.ctrlKey) return;
+    if (!["Enter", "Backspace", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
     event.preventDefault();
+    if (socket.readyState === WebSocket.OPEN) socket.send(event.key);
   };
 </script>
 </html>

@@ -20,7 +20,7 @@ const server = createServer((req, res) => {
     res.writeHead(404).end();
   }
 });
-const sockets = new WebSocketServer({ noServer: true, maxPayload: 4096 });
+const sockets = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
 const viewport = { width: 1100, height: 720 };
 
 async function stream(socket) {
@@ -48,7 +48,11 @@ async function stream(socket) {
 
   cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
     void cdp.send("Page.screencastFrameAck", { sessionId }).catch(fail);
-    sender.push(Buffer.from(data, "base64"));
+    try {
+      sender.push(Buffer.from(data, "base64"));
+    } catch (error) {
+      fail(error);
+    }
   });
 
   function fail(error) {
@@ -57,23 +61,47 @@ async function stream(socket) {
     socket.close(1011);
   }
 
+  // Finish clicks before typing into the focused field. Replies bypass this queue.
+  const inputs = [];
+  async function drainInputs() {
+    while (inputs.length && socket.readyState === socket.OPEN) {
+      const event = inputs[0];
+      if (typeof event !== "string") {
+        await cdp.send("Input.dispatchMouseEvent", event);
+      } else if (event.startsWith("text:")) {
+        await tab.keyboard.insertText(event.slice(5));
+      } else if (["Enter", "Backspace", "ArrowLeft", "ArrowRight"].includes(event)) {
+        await tab.keyboard.press(event);
+      } else if (/^click:\d+,\d+$/.test(event)) {
+        const [x, y] = event.slice(6).split(",").map(Number);
+        await tab.mouse.click(x, y);
+      }
+      inputs.shift();
+    }
+  }
+
   socket.on("message", (bytes) => {
     const message = bytes.toString();
     if (message === "ack" || message === "refresh") {
       if (!outstanding) return socket.close(1002);
       outstanding--;
       watchPeer();
-      sender.reply(message);
-    } else if (message.startsWith("text:")) {
-      void tab.keyboard.insertText(message.slice(5)).catch(fail);
-    } else if (["Enter", "Backspace", "ArrowLeft", "ArrowRight"].includes(message)) {
-      void tab.keyboard.press(message).catch(fail);
-    } else if (/^click:\d+,\d+$/.test(message)) {
-      const [x, y] = message.slice(6).split(",").map(Number);
-      void tab.mouse.click(x, y).catch(fail);
-    } else if (/^scroll:-?\d+$/.test(message)) {
-      void tab.mouse.wheel(0, Number(message.slice(7))).catch(fail);
+      return sender.reply(message);
     }
+    if (/^scroll:\d+,\d+,-?\d+$/.test(message)) {
+      const [x, y, deltaY] = message.slice(7).split(",").map(Number);
+      // A trackpad can outpace Chromium. Only combine wheels still waiting.
+      const last = inputs.at(-1);
+      if (inputs.length > 1 && last.x === x && last.y === y && last.deltaY * deltaY > 0) {
+        last.deltaY += deltaY;
+        return;
+      }
+      inputs.push({ type: "mouseWheel", x, y, deltaX: 0, deltaY });
+    } else {
+      inputs.push(message);
+    }
+    if (inputs.length > 64) return socket.terminate();
+    if (inputs.length === 1) void drainInputs().catch(fail);
   });
   await cdp.send("Page.startScreencast", { format: "jpeg", quality: 85 });
 }
