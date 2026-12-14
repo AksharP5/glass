@@ -184,7 +184,7 @@ test("a slow link stays active through a short pause, then goes quiet", (t) => {
 
 // Only latency changes. Keep the link at 10 MB/s and deliver replies
 // in order, including messages sent from inside the reply callback.
-function longerRoute(t) {
+function longerRoute(t, initialSize = 100_000) {
   let now = 0;
   let arrival = 0;
   let rtt = 2;
@@ -207,9 +207,9 @@ function longerRoute(t) {
     }
     now = end;
   }
-  sender.push(new Uint8Array(100_000));
+  sender.push(new Uint8Array(initialSize));
   advance(50);
-  assert.equal(frames.shift().length, 100_000);
+  assert.equal(frames.shift().length, initialSize);
   rtt = 170;
   return { sender, advance, frames };
 }
@@ -235,6 +235,23 @@ test("a late probe leaves old captures replaceable without stalling the next bur
   assert.deepEqual(frames.map((frame) => frame[0]), [1, 7, 15]);
 });
 
+test("a second edit cannot erase a pending round-trip measurement", (t) => {
+  const { sender, advance, frames } = longerRoute(t, 10_000);
+  const image = randomBytes(20_480);
+  sender.push(image);
+  advance(10);
+  image.fill(0, 0, 6144);
+  sender.push(image);
+  advance(40);
+  sender.push(new Uint8Array(48_000).fill(1));
+  advance(171); // The confirmation returns after one round trip.
+  const last = new Uint8Array(300_000).fill(7);
+  sender.push(last);
+  advance(450);
+  assert.equal(frames.at(-1).length, last.length);
+  assert.deepEqual(frames.at(-1), last);
+});
+
 test("an idle probe and a compact edit cannot hide an overdue burst", (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => now);
@@ -257,29 +274,38 @@ test("an idle probe and a compact edit cannot hide an overdue burst", (t) => {
 test("local write time does not turn a batch of replies into a faster connection", (t) => {
   let now = 0;
   t.mock.method(performance, "now", () => now);
-  const messages = [];
-  const sender = createStreamSender((chunk) => {
-    messages.push(chunk);
-    now += 0.5;
-  });
-  function batch(delay) {
-    now += delay;
-    const count = messages.length;
-    messages.length = 0;
-    for (let i = 0; i < count; i++) sender.reply("ack");
-    return messages.reduce((total, chunk) => total + chunk.length, 0);
-  }
+  for (const nested of [false, true]) {
+    now = 0;
+    let replies = 0;
+    const messages = [];
+    const sender = createStreamSender((chunk) => {
+      messages.push(chunk);
+      now += 0.5;
+      if (nested && replies) reply();
+    });
+    function reply() {
+      replies--;
+      sender.reply("ack");
+    }
+    function batch(delay) {
+      now += delay;
+      replies = messages.length;
+      messages.length = 0;
+      while (replies) reply();
+      return messages.reduce((total, chunk) => total + chunk.length, 0);
+    }
 
-  sender.push(new Uint8Array(1_000_000));
-  // Acknowledge the initial probe separately from its payload.
-  messages.shift();
-  now = 5;
-  sender.reply("ack");
-  batch(25);
-  const first = batch(105);
-  batch(105);
-  const next = batch(105);
-  assert.ok(next > 0 && next < first);
+    sender.push(new Uint8Array(1_000_000));
+    // Acknowledge the initial probe separately from its payload.
+    messages.shift();
+    now = 5;
+    sender.reply("ack");
+    batch(25);
+    const first = batch(105);
+    batch(105);
+    const next = batch(105);
+    assert.ok(next > 0 && next < first);
+  }
 });
 
 test("a batched first reply doesn't let stale frames fill a slow link", (t) => {

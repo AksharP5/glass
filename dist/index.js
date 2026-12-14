@@ -524,7 +524,7 @@ export function createStreamSender(send) {
     let rtt = 0;
     let burst;
     let delayed;
-    let lastChunkReply = 0;
+    let lastReplyEnd = 0;
     const chunkTime = () => Math.max(MIN_CHUNK_MS, rtt / (WINDOW - 1));
     const encoder = createPacketEncoder(() => limit * MIN_CHUNK_MS / chunkTime());
     const similar = (a, b) => Math.abs(a - b) < b / 5;
@@ -546,9 +546,7 @@ export function createStreamSender(send) {
         const estimate = bytes * chunkTime() / Math.max(0.1, duration - rtt);
         limit = Math.max(MIN_CHUNK, Math.min(MAX_CHUNK, Math.round(estimate)));
     }
-    function observeChunk(sent, now) {
-        const gap = now - lastChunkReply;
-        lastChunkReply = now;
+    function observeChunk(sent, now, gap) {
         if (burst?.left) {
             // Count only chunks that left before the first reply.
             burst.bytes += sent.length;
@@ -600,7 +598,7 @@ export function createStreamSender(send) {
                     const probe = flight.find((entry) => "samples" in entry);
                     const time = performance.now();
                     if (probe && late(time - probe.time)) {
-                        flight.push({ time, confirm: true });
+                        flight.push({ time, confirm: probe });
                         send(new Uint8Array());
                         continue;
                     }
@@ -672,19 +670,23 @@ export function createStreamSender(send) {
             if (!sent)
                 return;
             const now = performance.now();
+            // Local encoding and writes can separate replies in the same batch.
+            // A synchronous reply inside send gives us no independent timing.
+            const gap = pumping ? 0 : now - lastReplyEnd;
             const elapsed = now - sent.time;
             let probes;
             if ("samples" in sent) {
                 // The first chunks can arrive with the probe, inflating its RTT.
                 rtt = rtt ? Math.min(rtt, elapsed) : elapsed;
-                burst = { start: sent.time, probe: elapsed, duration: 0, bytes: 0, left: sent.samples };
+                sent.elapsed = elapsed;
+                burst = { start: sent.time, duration: 0, bytes: 0, left: sent.samples };
             }
             else if ("confirm" in sent) {
-                // A reply arriving together with the image includes its transfer
-                // time. Only use a separate reply that agrees with the first probe.
-                if (burst && !burst.left && now - lastChunkReply > 12 &&
-                    late(elapsed) && similar(burst.probe, elapsed)) {
-                    rtt = Math.min(elapsed, burst.probe);
+                // Other images can finish the burst before this reply arrives.
+                // Compare the two probes only if the second reply arrived separately.
+                const first = sent.confirm.elapsed;
+                if (first !== undefined && gap > 12 && late(elapsed) && similar(first, elapsed)) {
+                    rtt = Math.min(elapsed, first);
                     limit = INITIAL_CHUNK;
                     delayed = undefined;
                     burst = undefined;
@@ -705,7 +707,7 @@ export function createStreamSender(send) {
                     outstanding--;
                 if (sent.end)
                     probes = 0;
-                observeChunk(sent, now);
+                observeChunk(sent, now, gap);
             }
             if (message === "refresh") {
                 packet = encoder.refresh(pending);
@@ -713,9 +715,7 @@ export function createStreamSender(send) {
                 offset = 0;
             }
             pump();
-            // Exclude local encoding and synchronous writes from the next gap.
-            if ("length" in sent)
-                lastChunkReply = performance.now();
+            lastReplyEnd = performance.now();
             // On a high-latency connection, a brief pause can cost a new burst
             // several round trips. Keep sampling for a bounded number of replies.
             if (packet || pending || flight.length || elapsed < 80)

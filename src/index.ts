@@ -506,12 +506,9 @@ type Chunk = {
   end?: "compact" | "regular";
 };
 
-type Sent =
-  | Chunk
-  | { time: number; samples: number }
-  | { time: number; confirm: true }
-  | { time: number; followUp: number };
-type Burst = { start: number; probe: number; bytes: number; left: number; duration: number };
+type Probe = { time: number; samples: number; elapsed?: number };
+type Sent = Chunk | Probe | { time: number; confirm: Probe } | { time: number; followUp: number };
+type Burst = { start: number; bytes: number; left: number; duration: number };
 
 /** Pipeline bounded chunks over an ordered connection with one reply per message. */
 export function createStreamSender(send: (chunk: Bytes) => void) {
@@ -525,7 +522,7 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
   let rtt = 0;
   let burst: Burst | undefined;
   let delayed: { time: number; elapsed: number } | undefined;
-  let lastChunkReply = 0;
+  let lastReplyEnd = 0;
 
   const chunkTime = () => Math.max(MIN_CHUNK_MS, rtt / (WINDOW - 1));
   const encoder = createPacketEncoder(() => limit * MIN_CHUNK_MS / chunkTime());
@@ -549,9 +546,7 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
     limit = Math.max(MIN_CHUNK, Math.min(MAX_CHUNK, Math.round(estimate)));
   }
 
-  function observeChunk(sent: Chunk, now: number) {
-    const gap = now - lastChunkReply;
-    lastChunkReply = now;
+  function observeChunk(sent: Chunk, now: number, gap: number) {
     if (burst?.left) {
       // Count only chunks that left before the first reply.
       burst.bytes += sent.length;
@@ -600,7 +595,7 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
           const probe = flight.find((entry) => "samples" in entry);
           const time = performance.now();
           if (probe && late(time - probe.time)) {
-            flight.push({ time, confirm: true });
+            flight.push({ time, confirm: probe });
             send(new Uint8Array());
             continue;
           }
@@ -669,20 +664,22 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
       const sent = flight.shift();
       if (!sent) return;
       const now = performance.now();
+      // Local encoding and writes can separate replies in the same batch.
+      // A synchronous reply inside send gives us no independent timing.
+      const gap = pumping ? 0 : now - lastReplyEnd;
       const elapsed = now - sent.time;
       let probes: number | undefined;
       if ("samples" in sent) {
         // The first chunks can arrive with the probe, inflating its RTT.
         rtt = rtt ? Math.min(rtt, elapsed) : elapsed;
-        burst = { start: sent.time, probe: elapsed, duration: 0, bytes: 0, left: sent.samples };
+        sent.elapsed = elapsed;
+        burst = { start: sent.time, duration: 0, bytes: 0, left: sent.samples };
       } else if ("confirm" in sent) {
-        // A reply arriving together with the image includes its transfer
-        // time. Only use a separate reply that agrees with the first probe.
-        if (
-          burst && !burst.left && now - lastChunkReply > 12 &&
-          late(elapsed) && similar(burst.probe, elapsed)
-        ) {
-          rtt = Math.min(elapsed, burst.probe);
+        // Other images can finish the burst before this reply arrives.
+        // Compare the two probes only if the second reply arrived separately.
+        const first = sent.confirm.elapsed;
+        if (first !== undefined && gap > 12 && late(elapsed) && similar(first, elapsed)) {
+          rtt = Math.min(elapsed, first);
           limit = INITIAL_CHUNK;
           delayed = undefined;
           burst = undefined;
@@ -698,7 +695,7 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
       } else {
         if (sent.end === "regular") outstanding--;
         if (sent.end) probes = 0;
-        observeChunk(sent, now);
+        observeChunk(sent, now, gap);
       }
 
       if (message === "refresh") {
@@ -707,8 +704,7 @@ export function createStreamSender(send: (chunk: Bytes) => void) {
         offset = 0;
       }
       pump();
-      // Exclude local encoding and synchronous writes from the next gap.
-      if ("length" in sent) lastChunkReply = performance.now();
+      lastReplyEnd = performance.now();
 
       // On a high-latency connection, a brief pause can cost a new burst
       // several round trips. Keep sampling for a bounded number of replies.
