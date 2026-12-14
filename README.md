@@ -98,6 +98,8 @@ Even one keystroke can change the Huffman codes throughout a JPEG. For similar b
 
 The stream sender times replies to adapt chunk size. It allows up to five messages awaiting acknowledgement. Small patches that fit in one chunk of at most 32 KiB use this window directly. Other images have a second limit. With two in flight, the sender starts a third only if the full image fits in a single chunk.
 
+When a burst starts, an empty message helps separate round-trip time from image transfer time. If its reply is late, Glass can send one more probe and keep the next capture over 32 KiB replaceable. During a long transfer, similar delays across two rounds of replies can also signal a change in round-trip time.
+
 When the queue empties after a slow reply, Glass can send up to 16 empty probes to keep the connection active through a short pause. It sends one at a time and stops when a reply takes less than 80 ms. New images can go out immediately. There is no periodic keepalive.
 
 When a newer full image is smaller than the unsent part of a packet, it can replace the partial transfer. The replacement always starts a new reference. Sending more intermediate images can use more bandwidth than waiting for each frame to arrive.
