@@ -279,7 +279,7 @@ const MIN_CHUNK = 4096;
 const MAX_CHUNK = 256 * 1024;
 const WINDOW = 5;
 
-type Sent = { time: number; length: number; end: boolean; limit: number };
+type Sent = { time: number; length: number; end: boolean; limit: number; followUp?: 1 | 2 };
 
 /** Pipeline bounded chunks over an ordered connection with one reply per message. */
 export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => void) {
@@ -290,7 +290,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
   let offset = 0;
   let pumping = false;
   let outstanding = 0;
-  let limit = 16 * 1024;
+  let limit = 32 * 1024;
   let rtt = 0;
   let probe: { start: number; bytes: number; chunks: number } | undefined;
 
@@ -298,7 +298,10 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
     if (pumping) return;
     pumping = true;
     try {
-      while (flight.length < WINDOW && outstanding < 2) {
+      while (flight.length < WINDOW && outstanding < 3) {
+        // Keep a third image replaceable unless it fits in a single write.
+        if (outstanding === 2 && pending && HEADER + pending.length > limit) return;
+
         // Only preempt if even a full replacement costs less than finishing.
         // The receiver can't use an abandoned packet as a reference.
         if (pending && (!packet || HEADER + pending.length < packet.length - offset)) {
@@ -348,7 +351,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
       const elapsed = now - sent.time;
       if (!sent.length) {
         rtt = elapsed;
-        probe = { start: now, bytes: 0, chunks: 0 };
+        if (!sent.followUp) probe = { start: now, bytes: 0, chunks: 0 };
       } else if (probe) {
         // Replies can arrive in batches. Measure the whole initial burst
         // before sizing the chunks that cover one round trip.
@@ -364,7 +367,7 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
         // During sustained motion the stream may never idle for another
         // probe. Slow replies matter even when a whole frame fits in a chunk.
         if (elapsed > rtt + Math.max(12, rtt * 0.6)) {
-          limit = Math.max(MIN_CHUNK, limit >>> 1);
+          limit = Math.max(MIN_CHUNK, Math.round(limit * 0.75));
         } else if (sent.length === limit && elapsed < rtt + Math.max(5, rtt * 0.2)) {
           limit = Math.min(MAX_CHUNK, Math.round(limit * 1.5));
         }
@@ -375,6 +378,14 @@ export function createStreamSender(send: (chunk: Uint8Array<ArrayBuffer>) => voi
         offset = 0;
       }
       pump();
+
+      // A long pause between writes can leave a high-latency connection
+      // starting cold. Sample the unloaded round trip twice, then go quiet.
+      if (!flight.length && elapsed >= 80 && (sent.end || sent.followUp === 1)) {
+        const followUp = sent.end ? 1 : 2;
+        flight.push({ time: now, length: 0, end: false, limit, followUp });
+        send(new Uint8Array());
+      }
     },
   };
 }

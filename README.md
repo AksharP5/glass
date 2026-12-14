@@ -75,7 +75,9 @@ Use a reliable, ordered connection. Create a fresh pair on reconnect and discard
 
 A small edit can shift the remaining compressed bits out of byte alignment. Glass indexes short sequences from the previous image at all eight bit offsets. For compatible JPEG scans it removes escape bytes while matching and restores them on receipt. It verifies each match before sending copy instructions and literal bytes. If a patch would save less than 10%, the sender sends a full image.
 
-The stream sender times replies to adapt chunk size. It allows up to five messages and two completed images awaiting acknowledgement. When a newer full image is smaller than the unsent part of a packet, it can replace the partial transfer. The replacement always starts a new reference. Sending more intermediate images can use more bandwidth than waiting for each frame to arrive.
+The stream sender times replies to adapt chunk size. It allows up to five messages awaiting acknowledgement. With two complete images in flight, it starts a third only if it fits in one chunk. When the queue empties after a slow reply, Glass can send up to two empty probes to measure the unloaded round trip. New images can go out immediately. There is no periodic keepalive.
+
+When a newer full image is smaller than the unsent part of a packet, it can replace the partial transfer. The replacement always starts a new reference. Sending more intermediate images can use more bandwidth than waiting for each frame to arrive.
 
 Run `npm test` to build and test the library.
 

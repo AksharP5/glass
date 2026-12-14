@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import { createStreamDecoder, createStreamSender } from "../dist/index.js";
 
 function connection() {
@@ -31,6 +32,18 @@ test("a smaller replacement can overtake a partial image and become the next ref
   replacement[42] ^= 1;
   sender.push(replacement);
   assert.deepEqual(drain(), [replacement]);
+});
+
+test("a third image can go out immediately without queueing a large obsolete transfer", () => {
+  const { messages, sender, drain } = connection();
+  const images = [1, 2, 3].map(value => Uint8Array.of(value));
+  sender.push(images[0]);
+  sender.push(images[1]);
+  sender.push(randomBytes(128 * 1024));
+  assert.equal(messages.length, 2);
+  sender.push(images[2]);
+  assert.equal(messages.length, 3);
+  assert.deepEqual(drain(), images);
 });
 
 test("a stalled receiver bounds outstanding work and resumes with the newest capture", () => {
@@ -78,9 +91,33 @@ test("rejects impossible chunk lengths before allocating the declared packet", (
 
 test("a missing frame boundary cannot splice equal-sized images together", () => {
   const { messages, sender, decoder } = connection();
-  sender.push(new Uint8Array(30_000).fill(1));
-  sender.push(new Uint8Array(30_000).fill(2));
+  sender.push(new Uint8Array(60_000).fill(1));
+  sender.push(new Uint8Array(60_000).fill(2));
   const data = messages.filter((chunk) => chunk.length);
   assert.equal(decoder.decode(data[0]), undefined);
   assert.equal(decoder.decode(data.at(-1)), null);
+});
+
+test("slow replies trigger at most two idle probes without delaying a new image", async () => {
+  const { sender, decoder, messages } = connection();
+  const image = Uint8Array.of(1, 2, 3);
+  sender.push(image);
+  assert.deepEqual(decoder.decode(messages.shift()), image);
+  await setTimeout(100);
+  sender.reply("ack");
+  assert.equal(messages.shift()?.length, 0);
+
+  image[2] = 5;
+  sender.push(image);
+  assert.deepEqual(decoder.decode(messages.shift()), image);
+  sender.reply("ack");
+
+  for (let i = 0; i < 2; i++) {
+    await setTimeout(100);
+    sender.reply("ack");
+    assert.equal(messages.shift()?.length, 0);
+  }
+  await setTimeout(100);
+  sender.reply("ack");
+  assert.equal(messages.length, 0);
 });
