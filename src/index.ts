@@ -83,6 +83,21 @@ function transformScan(bytes: Uint8Array, mode: "remove" | "restore") {
   return out.subarray(0, pos + 2);
 }
 
+// Keep one representation. Consecutive JPEG patches can reuse the scan
+// without removing the same escape bytes again on the next frame.
+type Reference = { image: Bytes } | { scan: Bytes };
+
+function scanOf(reference: Reference) {
+  return "scan" in reference ? reference.scan : transformScan(reference.image, "remove");
+}
+
+function imageOf(reference: Reference) {
+  if ("image" in reference) return reference.image;
+  const image = transformScan(reference.scan, "restore");
+  if (!image) throw new RangeError("Invalid JPEG patch");
+  return image;
+}
+
 // A small edit can change the optimized Huffman codes for the whole JPEG.
 // Recognize the common baseline layout. Other layouts use ordinary matches.
 function jpegTables(bytes: Uint8Array) {
@@ -305,7 +320,7 @@ export function createEncoder() {
 
 function createPacketEncoder(transferBudget: () => number) {
   const table = new Int32Array(65536);
-  let previous: Uint8Array | undefined;
+  let previous: Reference | undefined;
   let sequence = 0;
 
   function packet(frame: Uint8Array, delta?: Bytes, size = frame.length) {
@@ -322,11 +337,12 @@ function createPacketEncoder(transferBudget: () => number) {
     encode(frame: Uint8Array): Bytes {
       checkSize(frame.length);
       const base = previous;
-      previous = new Uint8Array(frame);
-      if (!base || frame.length < 512) return packet(frame);
+      const match = base && frame.length >= 512;
+      const current = match ? transformScan(frame, "remove") : undefined;
+      previous = current ? { scan: current } : { image: new Uint8Array(frame) };
+      if (!match) return packet(frame);
 
-      const current = transformScan(frame, "remove");
-      const reference = current && transformScan(base, "remove");
+      const reference = current && scanOf(base);
       if (current && reference) {
         const delta = patch(reference, current, table);
         const length = delta?.length ?? current.length;
@@ -342,16 +358,16 @@ function createPacketEncoder(transferBudget: () => number) {
         }
         return packet(frame, delta, UNSTUFFED | current.length);
       }
-      return packet(frame, patch(base, frame, table));
+      return packet(frame, patch(imageOf(base), frame, table));
     },
     /** Send this reply when a decoder loses its reference, even if capture is idle. */
     refresh(frame?: Uint8Array): Bytes {
       if (frame) {
         checkSize(frame.length);
-        previous = new Uint8Array(frame);
+        previous = { image: new Uint8Array(frame) };
       }
       if (!previous) throw new Error("No frame to refresh");
-      return packet(previous);
+      return packet(imageOf(previous));
     },
   };
 }
@@ -393,7 +409,7 @@ function apply(view: DataView, base: Uint8Array, size: number, prefix = 0) {
 
 /** Reconstruct every message in order before dropping frames for display. */
 export function createDecoder() {
-  let previous: Uint8Array | undefined;
+  let previous: Reference | undefined;
   let sequence = 0;
   return {
     /** A null result requires a refresh. Malformed messages throw RangeError. */
@@ -404,6 +420,7 @@ export function createDecoder() {
       const size = flags & ~(PATCH | UNSTUFFED | REMAPPED);
       checkSize(size);
       if (flags & REMAPPED && !(flags & UNSTUFFED)) throw new RangeError("Invalid JPEG flags");
+      let current: Reference;
       if (flags & PATCH) {
         if (bytes.length >= HEADER + size) throw new RangeError("Oversized patch");
         if (!previous || next !== (sequence + 1) >>> 0) {
@@ -411,22 +428,23 @@ export function createDecoder() {
           return null;
         }
         if (flags & UNSTUFFED) {
-          const base = transformScan(previous, "remove");
+          const base = scanOf(previous);
           if (!base) throw new RangeError("Invalid JPEG reference");
           const mapped = flags & REMAPPED ? remap(base, bytes.subarray(HEADER)) : undefined;
           if (flags & REMAPPED && !mapped) throw new RangeError("Invalid JPEG tables");
-          const image = transformScan(apply(view, mapped?.scan ?? base, size, mapped?.prefix), "restore");
-          if (!image) throw new RangeError("Invalid JPEG patch");
-          previous = image;
+          current = { scan: apply(view, mapped?.scan ?? base, size, mapped?.prefix) };
         } else {
-          previous = apply(view, previous, size);
+          current = { image: apply(view, imageOf(previous), size) };
         }
       } else {
         if (flags & UNSTUFFED || bytes.length !== HEADER + size) throw new RangeError("Invalid full frame");
-        previous = new Uint8Array(bytes.subarray(HEADER));
+        current = { image: new Uint8Array(bytes.subarray(HEADER)) };
       }
+      // A restored JPEG already has its own buffer. Never expose the reference.
+      const image = "image" in current ? current.image.slice() : imageOf(current);
+      previous = current;
       sequence = next;
-      return new Uint8Array(previous);
+      return image;
     },
   };
 }

@@ -127,12 +127,15 @@ test("reuses shifted JPEG data across escapes and preserves marker bytes", () =>
   const shifted = jpeg(data.map((byte, i) => (byte << 1) | (data[i + 1] >>> 7)));
   const packet = encoder.encode(shifted);
   assert.ok(packet.length < shifted.length / 8);
-  assert.deepEqual(decoder.decode(packet), shifted);
+  const output = decoder.decode(packet);
+  assert.deepEqual(output, shifted);
+  output.fill(0);
 
   const restart = shifted.slice();
   restart.set([255, 208], 500);
   assert.deepEqual(decoder.decode(encoder.encode(restart)), restart);
   assert.deepEqual(decoder.decode(encoder.encode(shifted)), shifted);
+  assert.deepEqual(createDecoder().decode(encoder.refresh()), shifted);
 });
 
 test("reuses JPEG data when the encoder changes the luminance Huffman codes", () => {
