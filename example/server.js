@@ -88,7 +88,7 @@ async function stream(socket) {
       watchPeer();
       return sender.reply(message);
     }
-    if (/^scroll:\d+,\d+,-?\d+$/.test(message)) {
+    if (/^scroll:\d+,\d+,-?\d+(?:\.\d+)?$/.test(message)) {
       const [x, y, deltaY] = message.slice(7).split(",").map(Number);
       // A trackpad can outpace Chromium. Only combine wheels still waiting.
       const last = inputs.at(-1);

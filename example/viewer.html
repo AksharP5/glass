@@ -61,7 +61,7 @@
     event.preventDefault();
     if (socket.readyState !== WebSocket.OPEN) return;
     const unit = [1, 16, canvas.height][event.deltaMode];
-    const delta = Math.round(event.deltaY * unit);
+    const delta = event.deltaY * unit;
     if (delta) socket.send("scroll:" + point(event) + "," + delta);
   };
 
