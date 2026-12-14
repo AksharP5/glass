@@ -13,11 +13,18 @@ function checkSize(size) {
 function word(data, i) {
     return (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | data[i + 3];
 }
+function viewOf(bytes) {
+    return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
 function hash(value) {
     return Math.imul(value, 0x9e3779b1) >>> 16;
 }
 function shifted(data, i, shift) {
     return (((data[i] << 8) | data[i + 1]) >>> (8 - shift)) & 255;
+}
+function shiftedWord(data, i, shift) {
+    const bits = data.getInt32(i);
+    return shift ? (bits << shift) | (data.getUint8(i + 4) >>> (8 - shift)) : bits;
 }
 // A JPEG scan escapes each FF as FF 00. After a bit shift those zeros
 // move to unrelated positions and break otherwise long matches. Only
@@ -46,15 +53,26 @@ function transformScan(bytes, mode) {
     const out = new Uint8Array(size);
     out.set(bytes.subarray(0, start));
     let pos = start;
-    for (let i = start; i < end; i++) {
-        const byte = bytes[i];
-        out[pos++] = byte;
-        if (byte !== 255)
-            continue;
-        if (mode === "restore")
-            out[pos++] = 0;
-        else if (bytes[++i] !== 0)
-            return;
+    for (let i = start; i < end;) {
+        // Copy long spans in bulk. Handle nearby escapes together so dense
+        // scans don't require a new subarray for every pair of bytes.
+        const next = bytes.indexOf(255, i);
+        if (next - i >= 32) {
+            out.set(bytes.subarray(i, next), pos);
+            pos += next - i;
+            i = next;
+        }
+        const stop = Math.min(end, i + 32);
+        while (i < stop) {
+            const byte = bytes[i++];
+            out[pos++] = byte;
+            if (byte !== 255)
+                continue;
+            if (mode === "restore")
+                out[pos++] = 0;
+            else if (bytes[i++] !== 0)
+                return;
+        }
     }
     out.set(bytes.subarray(end), pos);
     return out.subarray(0, pos + 2);
@@ -190,9 +208,11 @@ function remap(base, target, requireStableChroma = false) {
 function patch(base, frame, table, prefix = 0) {
     // A small edit in a variable-length code can move every following bit.
     // Index all eight alignments at sparse anchors, then verify every match.
+    const source = viewOf(base);
+    const target = viewOf(frame);
     table.fill(-1);
     for (let i = 0; i + 5 <= base.length; i += 32) {
-        let bits = word(base, i);
+        let bits = source.getInt32(i);
         for (let shift = 0; shift < 8; shift++) {
             table[hash(bits)] = i * 8 + shift;
             bits = (bits << 1) | ((base[i + 4] >>> (7 - shift)) & 1);
@@ -204,7 +224,7 @@ function patch(base, frame, table, prefix = 0) {
     for (let sample = 0; sample < 12 && hits < 2; sample++) {
         const at = Math.floor(((sample + 0.5) * (frame.length - 64)) / 12);
         for (let j = at; j < at + 48; j++) {
-            const offset = table[hash(word(frame, j))];
+            const offset = table[hash(target.getInt32(j))];
             if (offset < 0)
                 continue;
             const i = offset >>> 3;
@@ -235,7 +255,7 @@ function patch(base, frame, table, prefix = 0) {
         pos += 4 + end - start;
     }
     for (let j = prefix; j + MIN_RUN <= frame.length;) {
-        const offset = table[hash(word(frame, j))];
+        const offset = table[hash(target.getInt32(j))];
         if (offset < 0) {
             j++;
             continue;
@@ -244,6 +264,9 @@ function patch(base, frame, table, prefix = 0) {
         let i = offset >>> 3;
         const limit = Math.min(frame.length - j, base.length - i - (shift ? 1 : 0));
         let length = 0;
+        while (length + 4 <= limit && target.getInt32(j + length) === shiftedWord(source, i + length, shift)) {
+            length += 4;
+        }
         while (length < limit && frame[j + length] === shifted(base, i + length, shift))
             length++;
         if (length < MIN_RUN) {
@@ -322,6 +345,8 @@ export function createEncoder() {
 }
 function apply(view, base, size, prefix = 0) {
     const frame = new Uint8Array(size);
+    const source = viewOf(base);
+    const target = viewOf(frame);
     if (prefix)
         frame.set(new Uint8Array(view.buffer, view.byteOffset + HEADER, prefix));
     let written = prefix;
@@ -348,7 +373,10 @@ function apply(view, base, size, prefix = 0) {
             frame.set(base.subarray(from, from + run), written);
         }
         else {
-            for (let k = 0; k < run; k++)
+            let k = 0;
+            for (; k + 4 <= run; k += 4)
+                target.setInt32(written + k, shiftedWord(source, from + k, shift));
+            for (; k < run; k++)
                 frame[written + k] = shifted(base, from + k, shift);
         }
         written += run;
@@ -364,7 +392,7 @@ export function createDecoder() {
     return {
         /** A null result requires a refresh. Malformed messages throw RangeError. */
         decode(bytes) {
-            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            const view = viewOf(bytes);
             const next = view.getUint32(0);
             const flags = view.getUint32(4);
             const size = flags & ~(PATCH | UNSTUFFED | REMAPPED);
@@ -581,7 +609,7 @@ export function createStreamDecoder() {
         decode(chunk) {
             if (!chunk.length)
                 return;
-            const view = new DataView(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+            const view = viewOf(chunk);
             const flags = view.getUint32(0);
             const remaining = flags & ~START;
             const first = (flags & START) !== 0;
