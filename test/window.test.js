@@ -67,10 +67,28 @@ test("a stalled receiver bounds outstanding work and resumes with the newest cap
     image[i] ^= 1;
     sender.push(image);
   }
-  const latest = image.slice();
+  // A shorter capture must not carry over the end of the previous one.
+  const cropped = image.subarray(8, 160 * 1024);
+  const latest = cropped.slice();
+  sender.push(cropped);
   image.fill(0);
   assert.ok(messages.length <= 5);
-  assert.deepEqual(drain(), [original, latest]);
+  const received = drain();
+  assert.deepEqual(received.map((frame) => frame.length), [original.length, latest.length]);
+  assert.deepEqual(received, [original, latest]);
+});
+
+test("a failed send cannot turn the caller's next capture into scratch space", () => {
+  let writes = 0;
+  const sender = createStreamSender((chunk) => {
+    if (!chunk.length) return;
+    if (++writes === 1) throw new Error("send failed");
+    if (writes === 2) sender.push(Uint8Array.of(9));
+  });
+  assert.throws(() => sender.push(new Uint8Array(100_000)), /send failed/);
+  const storage = new Uint8Array(100_001).fill(7);
+  sender.push(storage.subarray(1));
+  assert.ok(storage.every(byte => byte === 7));
 });
 
 test("missing chunks trigger recovery even if the source has stopped", () => {

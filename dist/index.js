@@ -461,6 +461,15 @@ export function createDecoder() {
         },
     };
 }
+// While the viewer is blocked, overwrite the waiting capture's storage.
+// The previous view may be shorter than its buffer after a resize.
+function copyForLater(frame, previous) {
+    if (!previous || previous.buffer.byteLength < frame.length)
+        return new Uint8Array(frame);
+    const copy = new Uint8Array(previous.buffer, 0, frame.length);
+    copy.set(frame);
+    return copy;
+}
 /** A one-frame send window for hosts without their own backpressure. */
 export function createSender(send) {
     const encoder = createEncoder();
@@ -470,7 +479,7 @@ export function createSender(send) {
         push(frame) {
             if (waiting) {
                 checkSize(frame.length);
-                pending = new Uint8Array(frame);
+                pending = copyForLater(frame, pending);
                 return;
             }
             const packet = encoder.encode(frame);
@@ -512,6 +521,7 @@ export function createStreamSender(send) {
     let burst;
     const chunkTime = () => Math.max(MIN_CHUNK_MS, rtt / (WINDOW - 1));
     const encoder = createPacketEncoder(() => limit * MIN_CHUNK_MS / chunkTime());
+    const canSend = () => flight.length < WINDOW && outstanding < 3;
     function measure({ bytes, duration }) {
         // A few kilobytes often arrive in the same read as the probe. Don't
         // let the scheduling of one small edit set the window for a scroll.
@@ -549,7 +559,7 @@ export function createStreamSender(send) {
             return;
         pumping = true;
         try {
-            while (flight.length < WINDOW && outstanding < 3) {
+            while (canSend()) {
                 // Keep a third regular image replaceable unless it fits in a single write.
                 if (outstanding === 2 && (!packet || offset === 0)) {
                     const size = pending ? HEADER + pending.length : packet?.length ?? 0;
@@ -607,7 +617,15 @@ export function createStreamSender(send) {
     return {
         push(frame) {
             checkSize(frame.length);
-            pending = new Uint8Array(frame);
+            // Encode immediately when the queue is empty. Only put owned
+            // storage in pending, even if send throws or calls push again.
+            if (!pumping && !packet && !pending && canSend() && outstanding < 2) {
+                packet = encoder.encode(frame);
+                offset = 0;
+            }
+            else {
+                pending = copyForLater(frame, pending);
+            }
             pump();
         },
         reply(message) {

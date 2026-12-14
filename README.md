@@ -40,7 +40,7 @@ socket.on("message", data => {
 sender.push(Buffer.from(frame.data, "base64"));
 ```
 
-Keep acknowledging capture events to Chromium. The viewer's replies control a separate queue. The sender can send multiple messages per image, including an empty latency probe.
+You can reuse the capture buffer as soon as `push` returns. Keep acknowledging capture events to Chromium. The viewer's replies control a separate queue. The sender can send multiple messages per image, including an empty latency probe.
 
 In the browser, reconstruct every message in order. Reply once, synchronously, **including for empty messages**. Only complete images go to your painter.
 
