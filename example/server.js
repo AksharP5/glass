@@ -111,13 +111,21 @@ server.on("upgrade", (request, socket, head) => {
   if (request.headers.host !== host || request.headers.origin !== "http://" + host) {
     return socket.destroy();
   }
+  // Each viewer opens a separate Chromium page.
+  if (sockets.clients.size >= 8) {
+    return socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n");
+  }
   sockets.handleUpgrade(request, socket, head, (ws) => {
     ws.on("error", () => ws.terminate());
-    stream(ws).catch((error) => {
-      if (ws.readyState !== ws.OPEN) return;
-      console.error(error);
-      ws.close(1011);
-    });
+    // Hold early keystrokes until the page and its input handler are ready.
+    ws.pause();
+    stream(ws)
+      .catch((error) => {
+        if (ws.readyState !== ws.OPEN) return;
+        console.error(error);
+        ws.close(1011);
+      })
+      .finally(() => ws.resume());
   });
 });
 server.listen(0, "127.0.0.1", () => {

@@ -15,7 +15,7 @@ npm ci
 CHROMIUM="$(command -v chromium)" npm run example
 ```
 
-Open the printed loopback URL. Type a note, check an item and scroll. The page runs in a separate Chromium process. Each viewer gets a fresh page. Reloading starts over.
+Open the printed loopback URL. Type a note, check an item and scroll. The demo runs Chromium locally and allows up to eight viewers. Each viewer gets a fresh page. Reloading starts over.
 
 Set `CHROMIUM` to the executable path on your system. If you already have the matching Playwright Chromium installation, omit the variable.
 

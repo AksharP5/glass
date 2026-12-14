@@ -65,21 +65,27 @@
     if (delta) socket.send("scroll:" + point(event) + "," + delta);
   };
 
-  // Let the browser finish dead keys and input method composition locally.
+  // Keep text in the field until the socket opens and composition finishes.
+  let composing = false;
   function commit() {
+    if (composing || socket.readyState !== WebSocket.OPEN) return;
     const text = keyboard.value;
     keyboard.value = "";
-    if (text && socket.readyState === WebSocket.OPEN) socket.send("text:" + text);
+    if (text) socket.send("text:" + text);
   }
-  keyboard.oninput = (event) => {
-    if (!event.isComposing) commit();
-  };
-  keyboard.addEventListener("compositionend", commit);
+  socket.onopen = commit;
+  keyboard.oninput = commit;
+  keyboard.addEventListener("compositionstart", () => { composing = true; });
+  keyboard.addEventListener("compositionend", () => {
+    composing = false;
+    commit();
+  });
   keyboard.onkeydown = (event) => {
-    if (event.isComposing || event.metaKey || event.altKey || event.ctrlKey) return;
+    if (socket.readyState !== WebSocket.OPEN || event.isComposing) return;
+    if (event.metaKey || event.altKey || event.ctrlKey) return;
     if (!["Enter", "Backspace", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
     event.preventDefault();
-    if (socket.readyState === WebSocket.OPEN) socket.send(event.key);
+    socket.send(event.key);
   };
 </script>
 </html>
