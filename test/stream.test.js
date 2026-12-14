@@ -112,3 +112,25 @@ test("a stalled viewer gets only the most recent waiting frame, including on ref
   sender.reply("ack");
   assert.equal(packets.length, 3);
 });
+
+test("reuses shifted JPEG data across escapes and preserves marker bytes", () => {
+  // A single bit changes the locations of hundreds of FF 00 pairs.
+  const data = frame("escaped");
+  for (let i = 0; i < data.length; i += 21) data[i] = 255;
+  function jpeg(bytes) {
+    const escaped = Array.from(bytes).flatMap((byte) => byte === 255 ? [255, 0] : [byte]);
+    return Uint8Array.of(255, 216, 255, 218, ...escaped, 255, 217);
+  }
+  const encoder = createEncoder();
+  const decoder = createDecoder();
+  decoder.decode(encoder.encode(jpeg(data)));
+  const shifted = jpeg(data.map((byte, i) => (byte << 1) | (data[i + 1] >>> 7)));
+  const packet = encoder.encode(shifted);
+  assert.ok(packet.length < shifted.length / 8);
+  assert.deepEqual(decoder.decode(packet), shifted);
+
+  const restart = shifted.slice();
+  restart.set([255, 208], 500);
+  assert.deepEqual(decoder.decode(encoder.encode(restart)), restart);
+  assert.deepEqual(decoder.decode(encoder.encode(shifted)), shifted);
+});

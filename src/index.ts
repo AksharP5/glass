@@ -1,7 +1,8 @@
-// Each ordered message begins with a sequence number and the reconstructed
-// byte count. The high bit of the count marks a patch against sequence - 1.
+// A packet starts with its sequence number and byte count. The two high
+// bits of the count indicate a patch and whether it copies unescaped data.
 const HEADER = 8;
 const PATCH = 0x80000000;
+const UNSTUFFED = 0x40000000;
 const MAX_BYTES = 8 * 1024 * 1024;
 const MIN_RUN = 16;
 
@@ -19,6 +20,42 @@ function hash(value: number) {
 
 function shifted(data: Uint8Array, i: number, shift: number) {
   return (((data[i] << 8) | data[i + 1]) >>> (8 - shift)) & 255;
+}
+
+// A JPEG scan escapes each FF as FF 00. After a bit shift those zeros
+// move to unrelated positions and break otherwise long matches. Only
+// transform a single escaped span with an unambiguous inverse.
+function scanStart(bytes: Uint8Array) {
+  if (bytes[0] !== 255 || bytes[1] !== 216 || bytes.at(-2) !== 255 || bytes.at(-1) !== 217) return;
+  for (let i = bytes.indexOf(255, 2); i >= 0; i = bytes.indexOf(255, i + 1)) {
+    if (bytes[i + 1] === 218) return i + 2;
+  }
+}
+
+function transformScan(bytes: Uint8Array, mode: "remove" | "restore") {
+  const start = scanStart(bytes);
+  if (start === undefined) return;
+  const end = bytes.length - 2;
+  let size = bytes.length;
+  if (mode === "restore") {
+    for (let i = start; i < end; i++) {
+      if (bytes[i] === 255) size++;
+    }
+    checkSize(size);
+  }
+
+  const out = new Uint8Array(size);
+  out.set(bytes.subarray(0, start));
+  let pos = start;
+  for (let i = start; i < end; i++) {
+    const byte = bytes[i];
+    out[pos++] = byte;
+    if (byte !== 255) continue;
+    if (mode === "restore") out[pos++] = 0;
+    else if (bytes[++i] !== 0) return;
+  }
+  out.set(bytes.subarray(end), pos);
+  return out.subarray(0, pos + 2);
 }
 
 function patch(base: Uint8Array, frame: Uint8Array, table: Int32Array) {
@@ -105,12 +142,12 @@ export function createEncoder() {
   let previous: Uint8Array | undefined;
   let sequence = 0;
 
-  function packet(frame: Uint8Array, delta?: Uint8Array<ArrayBuffer>) {
+  function packet(frame: Uint8Array, delta?: Uint8Array<ArrayBuffer>, size = frame.length) {
     const bytes = delta ?? new Uint8Array(HEADER + frame.length);
     const view = new DataView(bytes.buffer);
     sequence = (sequence + 1) >>> 0;
     view.setUint32(0, sequence);
-    view.setUint32(4, frame.length | (delta ? PATCH : 0));
+    view.setUint32(4, delta ? PATCH | size : frame.length);
     if (!delta) bytes.set(frame, HEADER);
     return bytes;
   }
@@ -118,9 +155,16 @@ export function createEncoder() {
   return {
     encode(frame: Uint8Array) {
       checkSize(frame.length);
-      const delta = previous && frame.length >= 512 ? patch(previous, frame, table) : undefined;
+      const base = previous;
       previous = new Uint8Array(frame);
-      return packet(frame, delta);
+      if (!base || frame.length < 512) return packet(frame);
+
+      const current = transformScan(frame, "remove");
+      const reference = current && transformScan(base, "remove");
+      if (current && reference) {
+        return packet(frame, patch(reference, current, table), UNSTUFFED | current.length);
+      }
+      return packet(frame, patch(base, frame, table));
     },
     /** Send this reply when a decoder loses its reference, even if capture is idle. */
     refresh(frame?: Uint8Array) {
@@ -174,7 +218,7 @@ export function createDecoder() {
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       const next = view.getUint32(0);
       const flags = view.getUint32(4);
-      const size = flags & ~PATCH;
+      const size = flags & ~PATCH & ~UNSTUFFED;
       checkSize(size);
       if (flags & PATCH) {
         if (bytes.length >= HEADER + size) throw new RangeError("Oversized patch");
@@ -182,9 +226,17 @@ export function createDecoder() {
           previous = undefined;
           return null;
         }
-        previous = apply(view, previous, size);
+        if (flags & UNSTUFFED) {
+          const base = transformScan(previous, "remove");
+          if (!base) throw new RangeError("Invalid JPEG reference");
+          const image = transformScan(apply(view, base, size), "restore");
+          if (!image) throw new RangeError("Invalid JPEG patch");
+          previous = image;
+        } else {
+          previous = apply(view, previous, size);
+        }
       } else {
-        if (bytes.length !== HEADER + size) throw new RangeError("Invalid full frame");
+        if (flags & UNSTUFFED || bytes.length !== HEADER + size) throw new RangeError("Invalid full frame");
         previous = new Uint8Array(bytes.subarray(HEADER));
       }
       sequence = next;
