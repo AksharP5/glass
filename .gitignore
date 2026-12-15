@@ -10,3 +10,7 @@ playwright-report/
 *.log
 *.trace
 .DS_Store
+bench/corpus/
+bench/variants/
+bench/prof/
+bench/prof2/

@@ -94,7 +94,7 @@ Use a reliable, ordered connection. Create a fresh pair on reconnect and discard
 
 A small edit can shift the remaining compressed bits out of byte alignment. Glass indexes short sequences from the previous image at all eight bit offsets. It spaces samples farther apart on large images to keep the index the same size. For compatible JPEG scans it removes escape bytes while matching and restores them on receipt.
 
-Even one keystroke can change the Huffman codes throughout a JPEG. For similar baseline JPEGs, Glass can rewrite the previous scan with the new codes to find more matches. Glass skips this extra pass for small patches. The stream sender also skips it for patches it expects to transfer quickly. Glass verifies each match against the incoming bytes. If a patch would save less than 10%, the sender sends a full image.
+Even one keystroke can change the Huffman codes throughout a JPEG. For similar baseline JPEGs, Glass can rewrite the previous scan with the new codes to find more matches. Glass skips this extra pass for small patches. The one-shot encoder uses a size-scaled floor for the same decision, so it does not spend a full-scan rewrite — on both ends — to save a few kilobytes. The stream sender also skips it for patches it expects to transfer quickly. Glass verifies each match against the incoming bytes. If a patch would save less than 10%, the sender sends a full image.
 
 The stream sender times replies to adapt chunk size. It allows up to five messages awaiting acknowledgement. Small patches that fit in one chunk of at most 32 KiB use this window directly. Other images have a second limit. With two in flight, the sender starts a third only if the full image fits in a single chunk.
 

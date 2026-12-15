@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glass — performance investigation</title>
+<style>
+  :root { font-family: var(--font-sans, system-ui,sans-serif); color: var(--foreground, #18181b); }
+  h2 { font-size: 17px; margin: 26px 0 6px; }
+  h3 { font-size: 14px; margin: 18px 0 4px; }
+  p, li { font-size: 13.5px; line-height: 1.5; }
+  .sub { color: var(--muted-foreground, #52525b); font-size: 13px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; }
+  .chip { background: var(--card, #ffffff); color: var(--card-foreground, #18181b); border: 1px solid var(--border, #d4d4d8); border-radius: var(--radius, 10px); padding: 8px 12px; font-size: 13px; }
+  .chip b { font-size: 16px; }
+  .good { color: var(--success, #15803d); } .warn { color: var(--warning, #b45309); }
+  .card { background: var(--card, #ffffff); color: var(--card-foreground, #18181b); border: 1px solid var(--border, #d4d4d8); border-radius: var(--radius, 10px); padding: 14px 16px; margin: 10px 0; }
+  .row { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; }
+  button.seg { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 999px; border: 1px solid var(--border, #d4d4d8); background: var(--secondary, #f4f4f5); color: var(--secondary-foreground, #18181b); cursor: pointer; }
+  button.seg[aria-pressed="true"] { background: var(--primary, #18181b); color: var(--primary-foreground, #fafafa); }
+  canvas { display: block; max-width: 100%; }
+  #tip { position: fixed; pointer-events: none; background: var(--popover, #ffffff); color: var(--popover-foreground, #18181b); border: 1px solid var(--border, #d4d4d8); border-radius: 8px; padding: 6px 9px; font-size: 12.5px; display: none; z-index: 9; max-width: 280px; }
+  table { border-collapse: collapse; font-size: 13px; width: 100%; }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border, #d4d4d8); vertical-align: top; }
+  th { color: var(--muted-foreground, #52525b); font-weight: 600; }
+  .wrap { overflow-x: auto; }
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; }
+  .box { border: 1px solid var(--border, #d4d4d8); border-radius: 8px; padding: 6px 10px; background: var(--secondary, #f4f4f5); color: var(--secondary-foreground, #18181b); }
+  .arrow { color: var(--muted-foreground, #52525b); }
+  .hot { background: var(--destructive-surface, var(--card, #ffffff)); }
+  input[type=range] { width: 100%; accent-color: var(--primary, #18181b); }
+  .num { font-family: var(--font-mono, ui-monospace,monospace); font-size: 13px; }
+  .legend { font-size: 12.5px; color: var(--muted-foreground, #52525b); display: flex; gap: 14px; flex-wrap: wrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+</style>
+</head>
+<body>
+<h2 style="margin-top:2px">Glass performance investigation — baseline vs improved</h2>
+<p class="sub">Zero-dependency JPEG screencast delta compression. All numbers: paired interleaved A/B (median of 15 rounds, fresh codec per round) on a 77-frame real-Chromium-JPEG corpus; Chrome = in-page V8, 11–25 rounds. Wire format unchanged; old↔new cross-decode verified.</p>
+<div class="chips">
+  <div class="chip">typing encode <b class="good">0.56×</b></div>
+  <div class="chip">typing decode <b class="good">0.50×</b></div>
+  <div class="chip">keystrokes <b class="good">~0.55×</b></div>
+  <div class="chip">wire cost <b>+21 KB</b> <span class="sub">on 3 of 77 frames</span></div>
+  <div class="chip">tests <b>30/30</b></div>
+  <div class="chip">packets byte-identical <b>74/77</b></div>
+</div>
+
+<h3>Where the time went (and goes)</h3>
+<div class="flow">
+  <span class="box">JPEG capture</span><span class="arrow">→</span>
+  <span class="box hot">unstuff FF00→FF</span><span class="arrow">→</span>
+  <span class="box">hash-index patch (8 bit shifts)</span><span class="arrow">→</span>
+  <span class="box hot">Huffman remap? (bit transcode)</span><span class="arrow">→</span>
+  <span class="box">packet</span><span class="arrow">→</span>
+  <span class="box">adaptive chunks</span><span class="arrow">→</span>
+  <span class="box">reconstruct + restuff</span><span class="arrow">→</span>
+  <span class="box">paint</span>
+</div>
+<p class="sub">Profile (typing workload, 40 reps): <span class="num">remap</span> was 62% of Glass CPU, <span class="num">transformScan</span> 18%, <span class="num">patch</span> 13%, <span class="num">apply</span> 5%. Memcpy-class copies are ~3 GB/s — never the bottleneck; per-symbol JS loops are.</p>
+
+<h3>Paired timings — baseline vs improved</h3>
+<div class="row" role="group" aria-label="metric">
+  <button class="seg" id="m-enc" aria-pressed="true">Encode ms</button>
+  <button class="seg" id="m-dec" aria-pressed="false">Decode ms</button>
+  <span style="width:10px"></span>
+  <button class="seg" id="r-node" aria-pressed="true">Node</button>
+  <button class="seg" id="r-chrome" aria-pressed="false">Chrome V8</button>
+</div>
+<canvas id="bars" height="330" aria-label="Bar chart of encode and decode times" aria-describedby="timing-table-caption"></canvas>
+<table class="sr-only"><caption id="timing-table-caption">Paired sequence totals in ms (Node; baseline then improved). Chrome values are in the JS data and PERF.md.</caption>
+<thead><tr><th>Scenario</th><th>Encode base</th><th>Encode new</th><th>Decode base</th><th>Decode new</th></tr></thead>
+<tbody id="timing-body"></tbody></table>
+<p class="sub" id="bars-note"></p>
+
+<h3>CPU profile — typing sequence (ms per 12-frame sequence)</h3>
+<canvas id="stack" height="150" aria-label="Stacked profile bars" aria-describedby="profile-table-caption"></canvas>
+<table class="sr-only"><caption id="profile-table-caption">Typing-sequence CPU profile, ms per 12-frame sequence by function family.</caption>
+<thead><tr><th>Build</th><th>remap</th><th>transformScan</th><th>patch</th><th>apply</th><th>other</th><th>total</th></tr></thead>
+<tbody>
+<tr><td>baseline</td><td>59.9</td><td>17.1</td><td>12.8</td><td>5.1</td><td>2.3</td><td>97.2</td></tr>
+<tr><td>improved</td><td>18.5</td><td>17.8</td><td>13.0</td><td>5.3</td><td>2.9</td><td>57.5</td></tr>
+</tbody></table>
+<div class="legend" id="stack-legend"></div>
+
+<h3>The remap decision, interactively</h3>
+<div class="card">
+  <p style="margin-top:0">When Huffman codes change, <span class="num">remap()</span> re-transcodes the previous scan (~19 ns/symbol, both ends pay). Worth it only if the wire saving is large. Drag the budget floor: frames whose plain patch exceeds it get remapped.</p>
+  <label class="num" for="floor">floor = <span id="floor-val">16 KiB</span></label>
+  <input type="range" id="floor" min="0" max="64" step="1" value="16" aria-label="Remap budget floor in KiB">
+  <div class="wrap"><table id="remap-table">
+    <thead><tr><th>Frame</th><th>plain patch</th><th>remapped</th><th>decision</th><th>wire</th><th>enc+dec CPU</th></tr></thead>
+    <tbody></tbody>
+  </table></div>
+  <p class="num" id="remap-total"></p>
+  <p class="sub" style="margin-bottom:0">Shipped policy: <span class="num">clamp(len/16, 4 KiB, 16 KiB)</span> for the one-shot encoder; the stream sender keeps its link-derived budget (slow link ⇒ remap pays). CPU figures from measured detail runs.</p>
+</div>
+
+<h3>Break scenarios found in the original implementation</h3>
+<p class="sub">Full write-up with reproduction commands: <span class="num">BREAK.md</span>. Headline: no correctness break under the documented contract (honest encoder + reliable ordered transport); breaks need a corrupting/lossy peer or particular JPEG content. 4000 seeded packet mutations against the primed original decoder:</p>
+<div style="display:flex;height:26px;border-radius:8px;overflow:hidden;border:1px solid var(--border, #d4d4d8)" role="img" aria-label="Mutation outcomes: 49.9 percent silently wrong, 40.6 percent RangeError, 6.4 percent null, 3.2 percent still correct">
+  <div style="width:49.9%;background:var(--destructive, #dc2626);color:var(--destructive-foreground, #fafafa);font-size:11.5px;display:flex;align-items:center;justify-content:center">49.9% silently wrong</div>
+  <div style="width:40.6%;background:var(--chart-2);color:var(--chart-2);font-size:11.5px;display:flex;align-items:center;justify-content:center"><span style="color:var(--foreground, #18181b)">40.6% RangeError</span></div>
+  <div style="width:6.4%;background:var(--chart-3);font-size:11.5px;display:flex;align-items:center;justify-content:center"><span style="color:var(--foreground, #18181b)">6.4% null</span></div>
+  <div style="width:3.1%;background:var(--success, #15803d);font-size:11.5px;display:flex;align-items:center;justify-content:center"><span style="color:var(--foreground, #18181b)">3.2%</span></div>
+</div>
+<div class="wrap" style="margin-top:10px"><table>
+  <thead><tr><th>#</th><th>Break scenario</th><th>Trigger</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td class="num">B1</td><td>Silent corruption — no integrity check</td><td>in-bounds packet mutation</td><td>81% of run-stream mutations paint wrong pixels, no error</td></tr>
+    <tr><td class="num">B2</td><td>Duplicate packet poisons decoder reference</td><td>duplicated patch packet</td><td>next legitimate patch also null; needs refresh</td></tr>
+    <tr><td class="num">B3</td><td>Stream sender deadlock on loss</td><td>5 lost chunks/replies</td><td>window exhausted forever; no timeout in library</td></tr>
+    <tr><td class="num">B4</td><td>Restart-marker JPEGs</td><td>FFD0 in scan</td><td>13× wire blowup (roundtrip still exact)</td></tr>
+    <tr><td class="num">B5</td><td>Progressive / multi-scan JPEGs</td><td>second SOS</td><td>13× wire blowup</td></tr>
+    <tr><td class="num">B6</td><td>EXIF-size headers</td><td>header &gt; 2048 B</td><td>remap disabled; ~4.5× wire on affected frames</td></tr>
+    <tr><td class="num">B7</td><td>Remap-attempt storm</td><td>DHT flips + new coefficients</td><td>18× encode CPU, zero wire benefit</td></tr>
+    <tr><td class="num">B8</td><td>Peer-declared 8 MiB allocation</td><td>68-byte first chunk</td><td>+8 MB allocated on untrusted header</td></tr>
+    <tr><td class="num">B9</td><td>Sub-minimum copy runs accepted</td><td>crafted patch</td><td>decoder-only; bounded by oversized guard</td></tr>
+    <tr><td class="num">B10</td><td>Continuing after failed send</td><td>send() throws, ignored</td><td>0 wrong frames, but frame identity desyncs</td></tr>
+  </tbody>
+</table></div>
+<p class="sub">Verified robust: 1500-pair roundtrip fuzz ×2 implementations (0 failures), 0 non-RangeError exceptions in 4000 mutations, transport tampering never paints a wrong frame, sequence wrap-around, exotic sampling/selector JPEGs, scroll-padding edges.</p>
+
+<h3>Experiment ledger</h3>
+<div class="wrap"><table>
+  <thead><tr><th>Experiment</th><th>Measured</th><th>Verdict</th></tr></thead>
+  <tbody>
+    <tr><td>transformScan span-bulk copies</td><td>remove 0.71× full-corpus</td><td class="good"><b>Kept</b></td></tr>
+    <tr><td>remap table-pair caching at transitions</td><td>0.85–0.92× isolated</td><td class="good"><b>Kept</b></td></tr>
+    <tr><td>remap budget floor (packet API)</td><td>typing 0.50–0.56×, wire +4.2% rel.</td><td class="good"><b>Kept</b></td></tr>
+    <tr><td>rolling-window remap reader</td><td>2164 vs 2184 profile samples</td><td>Reverted (neutral)</td></tr>
+    <tr><td>patch loop inlining</td><td>≈1.00× paired</td><td>Reverted (neutral)</td></tr>
+    <tr><td>manual byte stores in apply()</td><td>1.35× slower</td><td>Reverted</td></tr>
+    <tr><td>manual LE reads in scroll padding</td><td>1.12× slower</td><td>Reverted</td></tr>
+    <tr><td>256K index table / stride ×2,×4</td><td>same wire, no CPU gain</td><td>Rejected</td></tr>
+    <tr><td>relax patch probe for odd scroll</td><td>wire stays 100%; full scan = 17 ms/frame</td><td>Rejected (DC divergence is fundamental)</td></tr>
+  </tbody>
+</table></div>
+<p class="sub">Full method, tables and reproduction commands: <span class="num">PERF.md</span> · harness in <span class="num">bench/</span> (gen-corpus, ab, fn-lab, interop, browser-bench, example-e2e). Branch <span class="num">perf/investigation-2026-12-15</span>; <span class="num">main</span> untouched.</p>
+<div id="tip"></div>
+
+<script>
+const NODE = {
+  typing:     {enc:[83.8,47.1], dec:[77.6,38.6], wire:[321870,335537]},
+  keystrokes: {enc:[53.8,31.2], dec:[50.3,27.5], wire:[307473,314774]},
+  scroll16:   {enc:[56.4,49.6], dec:[48.3,43.7], wire:[355121,355121]},
+  scrollOdd:  {enc:[8.2,8.6],   dec:[2.1,3.0],   wire:[2139354,2139354]},
+  animation:  {enc:[29.8,30.4], dec:[14.1,12.3], wire:[345276,345276]},
+  sceneCut:   {enc:[4.5,5.5],   dec:[1.2,1.3],   wire:[908607,908607]},
+  photo:      {enc:[4.9,3.9],   dec:[2.4,2.5],   wire:[457155,457155]},
+  static:     {enc:[6.1,6.1],   dec:[5.5,5.6],   wire:[302678,302678]},
+  typingQ60:  {enc:[20.0,19.9], dec:[18.2,18.3], wire:[null,null]},
+  typingQ95:  {enc:[13.8,12.8], dec:[13.6,15.2], wire:[436980,436980]},
+};
+const CHROME = {
+  typing:     {enc:[76.2,49.3], dec:[95.3,63.1]},
+  keystrokes: {enc:[49.1,23.9], dec:[61.2,35.4]},
+  scroll16:   {enc:[54.6,42.5], dec:[50.7,45.6]},
+  scrollOdd:  {enc:[11.5,10.6], dec:[2.6,2.9]},
+  animation:  {enc:[35.6,35.9], dec:[17.8,19.4]},
+  sceneCut:   {enc:[4.4,3.3],   dec:[1.1,1.1]},
+  static:     {enc:[6.0,8.6],   dec:[4.9,5.6]},
+  typingQ95:  {enc:[12.1,10.5], dec:[22.0,21.1]},
+};
+let metric = "enc", runtime = "node";
+const tip = document.getElementById("tip");
+const FALLBACKS = { "--foreground": "#18181b", "--muted-foreground": "#52525b", "--border": "#d4d4d8", "--chart-1": "#2563eb", "--chart-2": "#0d9488", "--chart-3": "#d97706", "--chart-4": "#7c3aed", "--chart-5": "#db2777", "--font-sans": "system-ui, sans-serif" };
+function cssVar(n){ return getComputedStyle(document.documentElement).getPropertyValue(n).trim() || FALLBACKS[n] || ""; }
+
+function drawBars(){
+  const data = runtime === "node" ? NODE : CHROME;
+  const names = Object.keys(data);
+  const c = document.getElementById("bars");
+  const W = Math.min(728, c.parentElement.clientWidth || 728), H = 330;
+  const dpr = window.devicePixelRatio || 1;
+  c.width = W * dpr; c.height = H * dpr; c.style.width = W + "px"; c.style.height = H + "px";
+  const x2 = c.getContext("2d"); x2.scale(dpr, dpr);
+  const fg = cssVar("--foreground"), mut = cssVar("--muted-foreground"), c1 = cssVar("--chart-1"), c2 = cssVar("--chart-2");
+  const padL = 44, padR = 10, padT = 18, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  let max = 0; for (const n of names) max = Math.max(max, data[n][metric][0], data[n][metric][1]);
+  max *= 1.12;
+  x2.font = "11px " + cssVar("--font-sans"); x2.fillStyle = mut; x2.strokeStyle = cssVar("--border");
+  for (let g = 0; g <= 4; g++) {
+    const y = padT + plotH - plotH * g / 4, v = max * g / 4;
+    x2.beginPath(); x2.moveTo(padL, y); x2.lineTo(padL + plotW, y); x2.stroke();
+    x2.textAlign = "right"; x2.fillText(v >= 100 ? Math.round(v) : v.toFixed(1), padL - 6, y + 4);
+  }
+  const bw = Math.min(26, plotW / names.length / 3.2);
+  drawBars._rects = [];
+  names.forEach((n, i) => {
+    const cx = padL + plotW * (i + 0.5) / names.length;
+    const [b, m] = data[n][metric];
+    [[b, c1, "baseline"], [m, c2, "improved"]].forEach(([v, col, lab], k) => {
+      const h = plotH * v / max, bx = (k === 0 ? cx - bw - 2 : cx + 2), by = padT + plotH - h;
+      x2.fillStyle = col; x2.beginPath(); x2.roundRect(bx, by, bw, h, 3); x2.fill();
+      drawBars._rects.push({x: bx, y: by, w: bw, h, text: `${n} — ${lab}\n${v.toFixed(1)} ms${k === 1 ? "  (" + (m / b).toFixed(2) + "×)" : ""}`});
+    });
+    x2.fillStyle = fg; x2.textAlign = "center";
+    x2.save(); x2.translate(cx, padT + plotH + 14); x2.rotate(-0.32); x2.fillText(n, 0, 0); x2.restore();
+  });
+  x2.textAlign = "left"; x2.fillStyle = c1; x2.fillRect(padL, 4, 11, 11);
+  x2.fillStyle = fg; x2.fillText("baseline (main)", padL + 16, 13);
+  x2.fillStyle = c2; x2.fillRect(padL + 118, 4, 11, 11);
+  x2.fillStyle = fg; x2.fillText("improved", padL + 134, 13);
+  c.onmousemove = (e) => {
+    const r = c.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
+    const hit = (drawBars._rects || []).find(q => mx >= q.x && mx <= q.x + q.w && my >= q.y && my <= q.y + q.h);
+    if (hit) { tip.style.display = "block"; tip.textContent = hit.text; tip.style.left = (e.clientX + 12) + "px"; tip.style.top = (e.clientY + 10) + "px"; }
+    else tip.style.display = "none";
+  };
+  c.onmouseleave = () => tip.style.display = "none";
+  document.getElementById("bars-note").textContent =
+    (runtime === "node" ? "Node 22, paired interleaved rounds (median sequence totals). " : "Chrome V8 in-page, paired rounds. ") +
+    (metric === "enc" ? "Encode: time in createEncoder/createStreamSender encode paths." : "Decode: time to reconstruct exact JPEGs.") +
+    " Small-total scenarios (≤13 ms) are within run-to-run noise on this machine.";
+  const tb = document.getElementById("timing-body");
+  if (tb) tb.innerHTML = names.map(n => {
+    const d = data[n];
+    return `<tr><td>${n}</td><td>${d.enc[0].toFixed(1)}</td><td>${d.enc[1].toFixed(1)}</td><td>${d.dec[0].toFixed(1)}</td><td>${d.dec[1].toFixed(1)}</td></tr>`;
+  }).join("");
+  const cap = document.getElementById("timing-table-caption");
+  if (cap) cap.textContent = runtime === "node"
+    ? "Paired sequence totals in ms (Node; baseline then improved)."
+    : "Paired sequence totals in ms (Chrome V8; baseline then improved).";
+}
+function seg(id, group, fn){ document.getElementById(id).addEventListener("click", () => {
+  for (const b of group) document.getElementById(b).setAttribute("aria-pressed", "false");
+  document.getElementById(id).setAttribute("aria-pressed", "true"); fn(); drawBars();
+});}
+seg("m-enc", ["m-enc","m-dec"], () => metric = "enc");
+seg("m-dec", ["m-enc","m-dec"], () => metric = "dec");
+seg("r-node", ["r-node","r-chrome"], () => runtime = "node");
+seg("r-chrome", ["r-node","r-chrome"], () => runtime = "chrome");
+
+function drawStack(){
+  const rows = [
+    {label: "baseline", parts: [["remap", 59.9, "--chart-1"], ["transformScan", 17.1, "--chart-2"], ["patch", 12.8, "--chart-3"], ["apply", 5.1, "--chart-4"], ["other", 2.3, "--chart-5"]]},
+    {label: "improved", parts: [["remap", 18.5, "--chart-1"], ["transformScan", 17.8, "--chart-2"], ["patch", 13.0, "--chart-3"], ["apply", 5.3, "--chart-4"], ["other", 2.9, "--chart-5"]]},
+  ];
+  const c = document.getElementById("stack");
+  const W = Math.min(728, c.parentElement.clientWidth || 728), H = 150;
+  const dpr = window.devicePixelRatio || 1;
+  c.width = W * dpr; c.height = H * dpr; c.style.width = W + "px"; c.style.height = H + "px";
+  const x2 = c.getContext("2d"); x2.scale(dpr, dpr);
+  const fg = cssVar("--foreground");
+  const labW = 72, max = 100;
+  x2.font = "12px " + cssVar("--font-sans");
+  rows.forEach((row, i) => {
+    const y = 18 + i * 62, bh = 30;
+    x2.fillStyle = fg; x2.textAlign = "right"; x2.fillText(row.label, labW - 10, y + bh / 2 + 4);
+    let x = labW; const avail = W - labW - 62;
+    for (const [name, v, col] of row.parts) {
+      const w = avail * v / max;
+      x2.fillStyle = cssVar(col); x2.beginPath(); x2.roundRect(x, y, Math.max(0, w - 1.5), bh, 4); x2.fill();
+      x += w;
+    }
+    const tot = row.parts.reduce((a, p) => a + p[1], 0);
+    x2.textAlign = "left"; x2.fillStyle = fg; x2.fillText(tot.toFixed(1) + " ms", labW + avail + 8, y + bh / 2 + 4);
+  });
+  document.getElementById("stack-legend").innerHTML =
+    rows[0].parts.map(p => `<span><span class="sw" style="background:${cssVar(p[2])}"></span>${p[0]} <span class="num">${p[1]}</span></span>`).join("") +
+    `<span>improved remap = 1 of 3 former attempts (budget floor) + transition caching</span>`;
+}
+
+const REMAP_FRAMES = [
+  {f:"typing[1]", plain:9396, mapped:2297, cpu:42},
+  {f:"typing[2]", plain:8713, mapped:2145, cpu:38},
+  {f:"typing[11]", plain:52400, mapped:2800, cpu:40},
+  {f:"keystrokes[10]", plain:8659, mapped:1358, cpu:36},
+  {f:"typingQ60[2]", plain:12860, mapped:1361, cpu:24},
+  {f:"scroll16[2]", plain:18957, mapped:7500, cpu:38},
+  {f:"scroll16[4]", plain:34600, mapped:4900, cpu:36},
+  {f:"animation[1,2,3,10] (each)", plain:31000, mapped:11000, cpu:12, count:4},
+];
+function drawRemap(){
+  const floorKB = Number(document.getElementById("floor").value);
+  document.getElementById("floor-val").textContent = floorKB + " KiB";
+  const tb = document.querySelector("#remap-table tbody");
+  let wire = 0, plainWire = 0, cpu = 0, savedCPU = 0;
+  tb.innerHTML = REMAP_FRAMES.map(r => {
+    const use = r.plain > floorKB * 1024;
+    const w = use ? r.mapped : r.plain;
+    const n = r.count || 1;
+    wire += w * n; plainWire += r.plain * n; cpu += (use ? r.cpu : 0) * n; savedCPU += (use ? 0 : r.cpu) * n;
+    return `<tr><td class="num">${r.f}</td><td class="num">${(r.plain/1024).toFixed(1)} KB</td><td class="num">${(r.mapped/1024).toFixed(1)} KB</td><td>${use ? '<span class="good">remap</span>' : '<span class="warn">plain patch</span>'}</td><td class="num">${(w/1024).toFixed(1)} KB</td><td class="num">${use ? "~" + r.cpu + " ms" : "0 ms"}</td></tr>`;
+  }).join("");
+  document.getElementById("remap-total").textContent =
+    `wire on these frames: ${(wire/1024).toFixed(1)} KB (vs ${(plainWire/1024).toFixed(1)} KB never-remap, saving ${((plainWire-wire)/1024).toFixed(1)} KB) · remap CPU spent: ~${cpu} ms both ends (vs ~${cpu+savedCPU} ms always-remap)`;
+}
+document.getElementById("floor").addEventListener("input", drawRemap);
+window.addEventListener("resize", () => { drawBars(); drawStack(); });
+drawBars(); drawStack(); drawRemap();
+</script>
+</body>
+</html>
