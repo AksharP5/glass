@@ -44,38 +44,43 @@ function transformScan(bytes, mode) {
     const end = bytes.length - 2;
     let size = bytes.length;
     if (mode === "restore") {
-        // Skip long spans without escapes, but count clusters in one pass.
-        for (let i = bytes.indexOf(255, start); i >= 0 && i < end; i = bytes.indexOf(255, i)) {
-            const stop = Math.min(end, i + 16);
-            while (i < stop) {
-                if (bytes[i++] === 255)
-                    size++;
-            }
-        }
+        // Count escapes with native scans so the output is sized in one pass.
+        for (let i = bytes.indexOf(255, start); i >= 0 && i < end; i = bytes.indexOf(255, i + 1))
+            size++;
         checkSize(size);
     }
     const out = new Uint8Array(size);
     out.set(bytes.subarray(0, start));
     let pos = start;
+    // Copy each escape-free span with one native copy. Short spans go byte
+    // by byte so dense escape clusters don't pay for a subarray per pair.
     for (let i = start; i < end;) {
-        // Copy long spans in bulk. Handle nearby escapes together so dense
-        // scans don't require a new subarray for every pair of bytes.
-        const next = bytes.indexOf(255, i);
-        if (next - i >= 32) {
-            out.set(bytes.subarray(i, next), pos);
-            pos += next - i;
-            i = next;
+        const escape = bytes.indexOf(255, i);
+        if (escape < 0 || escape >= end) {
+            out.set(bytes.subarray(i, end), pos);
+            pos += end - i;
+            break;
         }
-        const stop = Math.min(end, i + 32);
-        while (i < stop) {
-            const byte = bytes[i++];
-            out[pos++] = byte;
-            if (byte !== 255)
-                continue;
-            if (mode === "restore")
-                out[pos++] = 0;
-            else if (bytes[i++] !== 0)
-                return;
+        if (mode === "remove" && bytes[escape + 1] !== 0)
+            return;
+        // Removing keeps the FF and skips its stuffed zero; restoring copies
+        // the FF and inserts a zero after it.
+        const stop = mode === "remove" ? escape : escape + 1;
+        if (stop - i >= 16) {
+            out.set(bytes.subarray(i, stop), pos);
+            pos += stop - i;
+            i = stop;
+        }
+        else {
+            while (i < stop)
+                out[pos++] = bytes[i++];
+        }
+        if (mode === "restore") {
+            out[pos++] = 0;
+        }
+        else {
+            out[pos++] = 255;
+            i = escape + 2;
         }
     }
     out.set(bytes.subarray(end), pos);
@@ -181,15 +186,19 @@ function remap(base, target, requireStableChroma = false) {
     // This temporary dictionary can omit the tail or contain symbols absent
     // from the target. Only verified byte matches will become copies.
     const out = new Uint8Array(base.length + Math.floor(base.length / 16));
+    const blocks = before.blocks;
+    const endBit = (base.length - 2) * 8 - 7;
     let pos = 0;
     let bits = 0;
     let buffered = 0;
     let block = 0;
     let coefficient = 0;
-    for (let bit = before.end * 8; bit < (base.length - 2) * 8 - 7;) {
-        const table = (block < before.blocks ? 0 : 2) + (coefficient ? 1 : 0);
+    let read = symbols[0];
+    let write = codes[0];
+    for (let bit = before.end * 8; bit < endBit;) {
         const window = word(base, bit >>> 3) << (bit & 7);
-        const entry = symbols[table][codeIndex(window >>> 16)];
+        const peek = window >>> 16;
+        const entry = read[peek < 0xfc00 ? peek >>> 6 : peek - 0xf800];
         const symbol = entry & 255;
         const extra = symbol & 15;
         let width = (entry >>> 8) + extra;
@@ -197,7 +206,7 @@ function remap(base, target, requireStableChroma = false) {
             return;
         let value = window >>> (32 - width);
         bit += width;
-        const replacement = codes[table][symbol];
+        const replacement = write[symbol];
         if (replacement) {
             value = ((replacement & 65535) << extra) | (value & ((1 << extra) - 1));
             width = (replacement >>> 16) + extra;
@@ -211,11 +220,23 @@ function remap(base, target, requireStableChroma = false) {
             out[pos++] = bits >>> buffered;
         }
         // A zero AC symbol ends the block. The high nibble counts skipped zeros.
+        // The read/write pair only changes when a block ends (back to a DC
+        // table) or right after a symbol read with a zero count (on to its AC
+        // table), so refresh it at those transitions instead of per symbol.
+        const wasZero = coefficient === 0;
         coefficient = coefficient !== 0 && symbol === 0 ? 64 : coefficient + (symbol >>> 4) + 1;
         if (coefficient >= 64) {
             coefficient = 0;
-            if (++block === before.blocks + 2)
+            if (++block === blocks + 2)
                 block = 0;
+            const dc = block < blocks ? 0 : 2;
+            read = symbols[dc];
+            write = codes[dc];
+        }
+        else if (wasZero) {
+            const ac = (block < blocks ? 0 : 2) + 1;
+            read = symbols[ac];
+            write = codes[ac];
         }
     }
     return { scan: out.subarray(0, pos), prefix: after.end };
@@ -320,7 +341,12 @@ function patch(base, frame, table, prefix = 0) {
 }
 /** One encoder per ordered stream. Only encode frames selected for transmission. */
 export function createEncoder() {
-    return createPacketEncoder(() => 0);
+    // Without link feedback, don't spend a full-scan transcode (plus the
+    // same transcode at the decoder) to save a small fraction of the frame
+    // on the wire. The floor scales down for small frames, whose transcode
+    // is cheap, and caps at 16 KiB for large ones. The stream sender
+    // passes a link-derived budget instead.
+    return createPacketEncoder((length) => Math.min(16 * 1024, Math.max(4096, length / 16)));
 }
 function createPacketEncoder(transferBudget) {
     const table = new Int32Array(65536);
@@ -351,7 +377,7 @@ function createPacketEncoder(transferBudget) {
                 const length = delta?.length ?? current.length;
                 // A second pass at both ends can cost more than sending a small
                 // patch. Still try to rescue a full image after a change of codes.
-                const expensive = !delta || length > Math.max(current.length / 64, transferBudget());
+                const expensive = !delta || length > Math.max(current.length / 64, transferBudget(current.length));
                 if (expensive && length >= 4096 && Math.abs(current.length - reference.length) < current.length / 64) {
                     const mapped = remap(reference, current, !delta);
                     const smaller = mapped && patch(mapped.scan, current, table, mapped.prefix);
