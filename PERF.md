@@ -42,7 +42,7 @@ Three properties dominate the cost model:
 
 | Change | Evidence |
 |---|---|
-| `transformScan`: copy escape-free spans between `indexOf(255)` hops with native `set` (byte loop only for spans < 16 B); restore counts escapes with native hops | isolated remove **0.78×**, restore 0.97×; packets byte-identical |
+| `transformScan`: copy escape-free spans between `indexOf(255)` hops with native `set` (byte loop only for spans < 16 B); restore counts escapes with native hops | full-corpus remove **0.71×**, restore 1.00× (paired, 77 frames); packets byte-identical |
 | `remap`: keep read/write Huffman table pair in locals, refreshed only at block-end / DC→AC transitions (exact original coefficient/block semantics) instead of recomputing the table index per symbol | isolated **0.85–0.92×** on all remap pairs; mapped scans byte-identical |
 | Packet encoder remap budget: `createEncoder` default budget is now `clamp(frameLen/16, 4 KiB, 16 KiB)` instead of 0 — don't transcode both sides to save a few KiB. Stream sender still passes its link-derived budget, so slow-link behaviour is unchanged | typing/keystroke frames whose plain patch was 8.5–9.4 KB cost ~25 ms encode + ~20 ms decode to save ~7 KB; now skipped (see results). Only 3 of 77 corpus packets differ |
 

@@ -1,10 +1,10 @@
 // Per-frame detail: packet size, flags, enc/dec ms for one sequence pass.
 // Usage: node bench/detail.mjs [--dist path] [scenario ...]
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 const args = process.argv.slice(2);
 const di = args.indexOf("--dist");
-const dist = di >= 0 ? args[di + 1] : new URL("../dist/index.js", import.meta.url).pathname.replace(/^\//, "");
+const dist = di >= 0 ? args[di + 1] : fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const names = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--dist");
 const { createEncoder, createDecoder } = await import(pathToFileURL(dist).href);
 const corpus = JSON.parse(readFileSync(new URL("./corpus/corpus.json", import.meta.url), "utf8"));

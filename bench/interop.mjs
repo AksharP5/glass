@@ -1,14 +1,16 @@
-// Interop/equivalence: baseline (git HEAD dist) vs worktree dist.
+// Interop/equivalence: baseline (git main dist) vs worktree dist.
 // Checks: (1) packet bytes identical encode-side, (2) cross-decode both ways,
 // (3) stream sender/decoder equivalence over corpus.
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
 
-writeFileSync(new URL("./variants/baseline-head.js", import.meta.url),
-  execSync("git show HEAD:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
-const base = await import(pathToFileURL(new URL("./variants/baseline-head.js", import.meta.url).pathname.replace(/^\//, "")).href);
-const mine = await import(pathToFileURL(new URL("../dist/index.js", import.meta.url).pathname.replace(/^\//, "")).href);
+const BASE = new URL("./variants/baseline-head.js", import.meta.url);
+try {
+  mkdirSync(new URL("./variants", import.meta.url), { recursive: true });
+  writeFileSync(BASE, execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
+} catch (e) { if (!existsSync(BASE)) throw e; }
+const base = await import(new URL("./variants/baseline-head.js", import.meta.url).href);
+const mine = await import(new URL("../dist/index.js", import.meta.url).href);
 const corpus = JSON.parse(readFileSync(new URL("./corpus/corpus.json", import.meta.url), "utf8"));
 const eq = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
@@ -33,7 +35,9 @@ for (const [name, list] of Object.entries(corpus)) {
     const dec = D.createStreamDecoder(); const out = [];
     const snd = S.createStreamSender((c) => { const fr = dec.decode(c); snd.reply(fr === null ? "refresh" : "ack"); if (fr) out.push(fr); });
     for (const f of fs_) snd.push(f);
+    if (!out.length) throw new Error(`STREAM DELIVERED NOTHING ${tag} ${name}`);
     for (const o of out) if (!fs_.some((f) => eq(f, o))) throw new Error(`STREAM CORRUPT ${tag} ${name}`);
+    if (!eq(out.at(-1), fs_.at(-1))) throw new Error(`STREAM FINAL FRAME NOT DELIVERED ${tag} ${name}`);
   }
 }
 console.log(`OK packets=${packets} (baseline remapped=${remapped}, differing=${differing}) frames=${frames} cross-decode + stream OK`);

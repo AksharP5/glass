@@ -5,11 +5,11 @@
 // and verify-once correctness (byte-identical roundtrip). Same harness runs against
 // baseline and improved dist for A/B (use --dist).
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 const opt = (k, d) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : d; };
-const distPath = opt("--dist", new URL("../dist/index.js", import.meta.url).pathname.replace(/^\//, ""));
+const distPath = opt("--dist", fileURLToPath(new URL("../dist/index.js", import.meta.url)));
 const rounds = Number(opt("--rounds", 9));
 const only = opt("--only", null)?.split(",").filter(Boolean);
 

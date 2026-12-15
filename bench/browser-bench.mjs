@@ -3,11 +3,11 @@
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
 import { chromium } from "playwright-core";
-if (!existsSync(new URL("./variants/baseline-head.js", import.meta.url))) {
+const BASE = new URL("./variants/baseline-head.js", import.meta.url);
+try {
   mkdirSync(new URL("./variants", import.meta.url), { recursive: true });
-  writeFileSync(new URL("./variants/baseline-head.js", import.meta.url),
-    execSync("git show HEAD:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
-}
+  writeFileSync(BASE, execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
+} catch (e) { if (!existsSync(BASE)) throw e; }
 
 const exe = process.env.CHROMIUM || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const names = process.argv.slice(2);
@@ -38,7 +38,7 @@ const results = await page.evaluate(async ([srcB, srcM, framesB64]) => {
   for (const [name, list] of Object.entries(framesB64)) {
     const frames = list.map(dec64);
     // verify
-    for (const G of [B, M]) { const e = G.createEncoder(), d = G.createDecoder(); for (const f of frames) { const o = d.decode(e.encode(f)); if (!o || !o.every((v, i) => v === f[i])) throw new Error("CORRUPT " + name); } }
+    for (const G of [B, M]) { const e = G.createEncoder(), d = G.createDecoder(); for (const f of frames) { const o = d.decode(e.encode(f)); if (!o || o.length !== f.length || !o.every((v, i) => v === f[i])) throw new Error("CORRUPT " + name); } }
     for (let w = 0; w < 3; w++) { run(B, frames); run(M, frames); }
     const pb = [], pm = [];
     let wireB = 0, wireM = 0;

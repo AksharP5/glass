@@ -10,7 +10,7 @@ for (const [id, c] of self) {
   const k = `${f.functionName || "(anon)"} @${file}:${f.lineNumber + 1}`;
   agg.set(k, (agg.get(k) || 0) + c);
   if (nodes.get(id).positionTicks) for (const t of nodes.get(id).positionTicks) {
-    const lk = `${file}:${t.line + 1} (${f.functionName || "anon"})`;
+    const lk = `${file}:${t.line} (${f.functionName || "anon"})`; // position-tick lines are already 1-based
     lineAgg.set(lk, (lineAgg.get(lk) || 0) + t.ticks);
   }
 }

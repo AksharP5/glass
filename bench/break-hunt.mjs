@@ -1,18 +1,16 @@
 // Break-hunt: adversarial scenarios against the ORIGINAL implementation
-// (bench/variants/baseline-head.js = git HEAD dist) and, for classification,
+// (bench/variants/baseline-head.js = git main dist) and, for classification,
 // the current worktree dist. Deterministic (seeded PRNG).
 // Usage: node bench/break-hunt.mjs [section ...]   sections: roundtrip mutate transport directed perf
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
-
-if (!existsSync(new URL("./variants/baseline-head.js", import.meta.url))) {
+const BASE = new URL("./variants/baseline-head.js", import.meta.url);
+try {
   mkdirSync(new URL("./variants", import.meta.url), { recursive: true });
-  writeFileSync(new URL("./variants/baseline-head.js", import.meta.url),
-    execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
-}
-const ORIG = await import(pathToFileURL(new URL("./variants/baseline-head.js", import.meta.url).pathname.replace(/^\//, "")).href);
-const CUR = await import(pathToFileURL(new URL("../dist/index.js", import.meta.url).pathname.replace(/^\//, "")).href);
+  writeFileSync(BASE, execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
+} catch (e) { if (!existsSync(BASE)) throw e; }
+const ORIG = await import(new URL("./variants/baseline-head.js", import.meta.url).href);
+const CUR = await import(new URL("../dist/index.js", import.meta.url).href);
 const corpus = JSON.parse(readFileSync(new URL("./corpus/corpus.json", import.meta.url), "utf8"));
 const F = (name) => corpus[name].map((s) => new Uint8Array(Buffer.from(s, "base64")));
 
@@ -463,7 +461,7 @@ function perfCliffs(G, label) {
 function scrollDirected() {
   const out = {};
   const cases = {};
-  const url = pathToFileURL(new URL("../dist/scroll.js", import.meta.url).pathname.replace(/^\//, "")).href;
+  const url = new URL("../dist/scroll.js", import.meta.url).href;
   return (async () => {
     const S = await import(url);
     const run = (name, fn) => { try { cases[name] = fn(); } catch (e) { cases[name] = `throw ${e.constructor.name}: ${e.message}`.slice(0, 120); } };

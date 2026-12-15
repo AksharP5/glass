@@ -1,7 +1,13 @@
 // Extract internal functions (transformScan/remap/patch/apply) from a dist
 // build into an importable lab module for isolated paired microbenchmarks.
-import { readFileSync, writeFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { execSync } from "node:child_process";
+
+const BASE = new URL("./variants/baseline-head.js", import.meta.url);
+try {
+  mkdirSync(new URL("./variants", import.meta.url), { recursive: true });
+  writeFileSync(BASE, execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
+} catch (e) { if (!existsSync(BASE)) throw e; }
 
 function lab(distPath, outPath) {
   const src = readFileSync(distPath, "utf8");
@@ -10,11 +16,11 @@ function lab(distPath, outPath) {
   const body = src.slice(0, cut) + "\nexport { transformScan, remap, patch, apply };\n";
   writeFileSync(outPath, body);
 }
-lab(new URL("./variants/baseline-head.js", import.meta.url).pathname.replace(/^\//, ""), new URL("./variants/lab-base.mjs", import.meta.url));
-lab(new URL("../dist/index.js", import.meta.url).pathname.replace(/^\//, ""), new URL("./variants/lab-mine.mjs", import.meta.url));
+lab(new URL("./variants/baseline-head.js", import.meta.url), new URL("./variants/lab-base.mjs", import.meta.url));
+lab(new URL("../dist/index.js", import.meta.url), new URL("./variants/lab-mine.mjs", import.meta.url));
 
-const base = await import(pathToFileURL(new URL("./variants/lab-base.mjs", import.meta.url).pathname.replace(/^\//, "")).href);
-const mine = await import(pathToFileURL(new URL("./variants/lab-mine.mjs", import.meta.url).pathname.replace(/^\//, "")).href);
+const base = await import(new URL("./variants/lab-base.mjs", import.meta.url).href);
+const mine = await import(new URL("./variants/lab-mine.mjs", import.meta.url).href);
 const corpus = JSON.parse(readFileSync(new URL("./corpus/corpus.json", import.meta.url), "utf8"));
 const frames = Object.values(corpus).flat().map((f) => new Uint8Array(Buffer.from(f, "base64")));
 const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
@@ -38,29 +44,35 @@ function paired(name, setup, reps = 15, inner = 30) {
   return { b, m };
 }
 
-// transformScan remove over all corpus frames (cycled)
-paired("transformScan remove (all frames)", () => {
-  let i = 0;
-  const next = () => frames[i++ % frames.length];
-  return {
-    arg: null,
-    baseFn: () => base.transformScan(next(), "remove"),
-    mineFn: () => mine.transformScan(next(), "remove"),
-    check(G) { const a = base.transformScan(frames[3], "remove"), b = mine.transformScan(frames[3], "remove"); if (!a.every((v, j) => v === b[j]) || a.length !== b.length) throw new Error("remove mismatch"); },
-  };
-}, 15, 20);
+// Full-corpus passes: every frame, both variants, same order, interleaved
+// rounds. Inputs are prepared outside the timed sections.
+function pairedCorpus(name, count, fnB, fnM, rounds = 11) {
+  const tb = [], tm = [];
+  for (let r = 0; r < rounds; r++) {
+    for (const [fn, arr] of [[fnB, tb], [fnM, tm], [fnM, tm], [fnB, tb]]) {
+      const t = process.hrtime.bigint(); fn(); arr.push(Number(process.hrtime.bigint() - t) / 1e6);
+    }
+  }
+  const b = med(tb), m = med(tm);
+  console.log(`${name.padEnd(38)} base=${(b / count).toFixed(3)}ms mine=${(m / count).toFixed(3)}ms ratio=${(m / b).toFixed(2)}x  (per frame over full ${count}-frame corpus, median of ${rounds} paired rounds)`);
+}
+{
+  const a = base.transformScan(frames[3], "remove"), b = mine.transformScan(frames[3], "remove");
+  if (!a.every((v, j) => v === b[j]) || a.length !== b.length) throw new Error("remove mismatch");
+}
+pairedCorpus("transformScan remove (all frames)", frames.length,
+  () => { for (const f of frames) base.transformScan(f, "remove"); },
+  () => { for (const f of frames) mine.transformScan(f, "remove"); });
 
-// transformScan restore (input = removed scan of a frame)
-paired("transformScan restore (all frames)", () => {
-  let i = 0;
-  const next = () => { const s = base.transformScan(frames[i++ % frames.length], "remove"); return s ?? frames[0]; };
-  return {
-    arg: null,
-    baseFn: () => base.transformScan(next(), "restore"),
-    mineFn: () => mine.transformScan(next(), "restore"),
-    check() { const s = base.transformScan(frames[3], "remove"); const a = base.transformScan(s, "restore"), b = mine.transformScan(s, "restore"); if (!a.every((v, j) => v === b[j])) throw new Error("restore mismatch"); },
-  };
-}, 15, 20);
+const scansAll = frames.map((f) => base.transformScan(f, "remove")).filter(Boolean);
+{
+  const s = scansAll[3];
+  const a = base.transformScan(s, "restore"), b = mine.transformScan(s, "restore");
+  if (!a.every((v, j) => v === b[j])) throw new Error("restore mismatch");
+}
+pairedCorpus("transformScan restore (all frames)", scansAll.length,
+  () => { for (const s of scansAll) base.transformScan(s, "restore"); },
+  () => { for (const s of scansAll) mine.transformScan(s, "restore"); });
 
 // remap on typing pairs that trigger it
 {

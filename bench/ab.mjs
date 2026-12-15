@@ -1,16 +1,15 @@
-// Paired interleaved A/B: baseline (git HEAD dist) vs worktree dist.
+// Paired interleaved A/B: baseline (git main dist) vs worktree dist.
 // Usage: node bench/ab.mjs [scenario ...]   (default: all)
 import { readFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { execSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
-if (!existsSync(new URL("./variants/baseline-head.js", import.meta.url))) {
+const BASE = new URL("./variants/baseline-head.js", import.meta.url);
+try {
   mkdirSync(new URL("./variants", import.meta.url), { recursive: true });
-  writeFileSync(new URL("./variants/baseline-head.js", import.meta.url),
-    execSync("git show HEAD:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
-}
+  writeFileSync(BASE, execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
+} catch (e) { if (!existsSync(BASE)) throw e; }
 const names = process.argv.slice(2);
-const base = await import(pathToFileURL(new URL("./variants/baseline-head.js", import.meta.url).pathname.replace(/^\//, "")).href);
-const mine = await import(pathToFileURL(new URL("../dist/index.js", import.meta.url).pathname.replace(/^\//, "")).href);
+const base = await import(new URL("./variants/baseline-head.js", import.meta.url).href);
+const mine = await import(new URL("../dist/index.js", import.meta.url).href);
 const corpus = JSON.parse(readFileSync(new URL("./corpus/corpus.json", import.meta.url), "utf8"));
 const med = (a) => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 

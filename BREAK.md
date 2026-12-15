@@ -1,8 +1,11 @@
 # Break scenarios — adversarial findings on the original implementation
 
 Scope: the original implementation at `main` (`fdaf0c8`, dist extracted to
-`bench/variants/baseline-head.js`). Every scenario was also run against the
-current perf-branch build; classification notes say when behaviour differs.
+`bench/variants/baseline-head.js`). Sections `roundtrip`, `transport` and
+`directed` ran against both the original and the current perf-branch build;
+`mutate` and the perf-cliff cases ran against the original only (the scroll
+cases import the current `dist/scroll.js`, which is identical on `main`).
+Classification notes say when behaviour differs.
 Harness: `bench/break-hunt.mjs` (deterministic, seeded; sections
 `roundtrip|mutate|transport|directed|perf`, ~3 min total). Corpus: the same
 77-frame Chromium-JPEG corpus as `PERF.md`.

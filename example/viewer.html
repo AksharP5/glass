@@ -23,6 +23,7 @@
   };
   let painting = false;
   let pending;
+  let skipped = 0;
   socket.onmessage = async ({ data }) => {
     try {
       const jpeg = decoder.decode(new Uint8Array(data));
@@ -35,8 +36,13 @@
         const blob = new Blob([pending], { type: "image/jpeg" });
         pending = undefined;
         const bitmap = await createImageBitmap(blob);
-        // A newer frame may have arrived while decoding; never paint stale.
-        if (!pending && socket.readyState === WebSocket.OPEN) context.drawImage(bitmap, 0, 0);
+        // Prefer the newest frame when one arrived during decoding, but
+        // bound consecutive skips so sustained arrivals cannot freeze the
+        // canvas: after two skips, paint what completed.
+        if (socket.readyState === WebSocket.OPEN && (!pending || skipped >= 2)) {
+          context.drawImage(bitmap, 0, 0);
+          skipped = 0;
+        } else skipped++;
         bitmap.close();
       }
       painting = false;

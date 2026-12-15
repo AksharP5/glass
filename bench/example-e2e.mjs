@@ -1,11 +1,12 @@
 // E2E smoke: launches example/server.js (real Chrome screencast), opens the
 // viewer, types, and verifies the canvas paints changing frames.
 import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
 const exe = process.env.CHROMIUM || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const server = spawn(process.execPath, ["example/server.js"], {
-  cwd: new URL("..", import.meta.url).pathname.replace(/^\//, ""),
+  cwd: fileURLToPath(new URL("..", import.meta.url)),
   env: { ...process.env, CHROMIUM: exe },
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -39,6 +40,7 @@ try {
   console.log("after typing: ", JSON.stringify(after));
   const painted = after.vary > 10 && after.sum !== before.sum && !after.bodyText.includes("Disconnected");
   console.log(painted && !errors.length ? "E2E OK: frames painted, canvas changed, no console errors" : `E2E PROBLEM painted=${painted} errors=${errors.join(" | ")}`);
+  if (!(painted && !errors.length)) process.exitCode = 1;
   await browser.close();
 } finally {
   server.kill();
