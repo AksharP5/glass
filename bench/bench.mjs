@@ -5,6 +5,7 @@
 // and verify-once correctness (byte-identical roundtrip). Same harness runs against
 // baseline and improved dist for A/B (use --dist).
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
@@ -107,8 +108,8 @@ for (const name of Object.keys(corpus)) {
 
 // ---- scroll padding micro-bench (separate entry point) ----
 let scrollMod = null;
-try { scrollMod = await import(pathToFileURL(distPath.replace("index.js", "scroll.js")).href); } catch { console.log("(scroll module not found next to dist, skipped)"); }
-if (scrollMod) {
+try { scrollMod = await import(pathToFileURL(join(dirname(distPath), "scroll.js")).href); } catch { console.log("(scroll module not found next to dist, skipped)"); }
+if (scrollMod && typeof scrollMod.createScrollPadding === "function") {
   const { createScrollPadding } = scrollMod;
   const W = 1100, H = 720;
   const data = new Uint8ClampedArray(W * H * 4);
@@ -124,6 +125,8 @@ if (scrollMod) {
   const ms = Number(process.hrtime.bigint() - t0) / 1e6;
   results.__scroll = { msPerFrame30: +ms.toFixed(3), lastPad: last };
   console.log(`scroll-padding  1100x720 x30 frames total=${ms.toFixed(2)}ms (${(ms / 30).toFixed(3)}ms/frame)`);
+} else if (scrollMod) {
+  console.log("(no createScrollPadding export next to dist, scroll bench skipped)");
 }
 
 console.log("\n===JSON===");
