@@ -35,7 +35,8 @@
         const blob = new Blob([pending], { type: "image/jpeg" });
         pending = undefined;
         const bitmap = await createImageBitmap(blob);
-        if (socket.readyState === WebSocket.OPEN) context.drawImage(bitmap, 0, 0);
+        // A newer frame may have arrived while decoding; never paint stale.
+        if (!pending && socket.readyState === WebSocket.OPEN) context.drawImage(bitmap, 0, 0);
         bitmap.close();
       }
       painting = false;
