@@ -4,7 +4,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { chromium } from "playwright-core";
 
-const exe = process.env.CHROMIUM || "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const exe = process.env.CHROMIUM || undefined; // playwright default when unset
 const browser = await chromium.launch({ executablePath: exe, args: ["--mute-audio", "--force-device-scale-factor=1"] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 

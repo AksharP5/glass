@@ -7,7 +7,7 @@ import { execSync } from "node:child_process";
 const BASE = new URL("./variants/baseline-head.js", import.meta.url);
 try {
   mkdirSync(new URL("./variants", import.meta.url), { recursive: true });
-  writeFileSync(BASE, execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
+  writeFileSync(BASE, execSync("git show fdaf0c891a5ea3e245a081026e6d57fcc35cdd72:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
 } catch (e) { if (!existsSync(BASE)) throw e; }
 const base = await import(new URL("./variants/baseline-head.js", import.meta.url).href);
 const mine = await import(new URL("../dist/index.js", import.meta.url).href);
@@ -35,9 +35,12 @@ for (const [name, list] of Object.entries(corpus)) {
     const dec = D.createStreamDecoder(); const out = [];
     const snd = S.createStreamSender((c) => { const fr = dec.decode(c); snd.reply(fr === null ? "refresh" : "ack"); if (fr) out.push(fr); });
     for (const f of fs_) snd.push(f);
-    if (!out.length) throw new Error(`STREAM DELIVERED NOTHING ${tag} ${name}`);
-    for (const o of out) if (!fs_.some((f) => eq(f, o))) throw new Error(`STREAM CORRUPT ${tag} ${name}`);
-    if (!eq(out.at(-1), fs_.at(-1))) throw new Error(`STREAM FINAL FRAME NOT DELIVERED ${tag} ${name}`);
+    // Synchronous loopback drains each push before the next, so delivery
+    // must be exactly the pushed sequence: no missing, duplicate, or
+    // reordered frames (membership alone would miss a dropped first push).
+    if (out.length !== fs_.length || !out.every((o, i) => eq(o, fs_[i]))) {
+      throw new Error(`STREAM SEQUENCE MISMATCH ${tag} ${name}: delivered ${out.length}/${fs_.length}`);
+    }
   }
 }
 console.log(`OK packets=${packets} (baseline remapped=${remapped}, differing=${differing}) frames=${frames} cross-decode + stream OK`);

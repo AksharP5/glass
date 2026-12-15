@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright-core";
 
-const exe = process.env.CHROMIUM || "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const exe = process.env.CHROMIUM || undefined; // playwright default when unset
 const server = spawn(process.execPath, ["example/server.js"], {
   cwd: fileURLToPath(new URL("..", import.meta.url)),
   env: { ...process.env, CHROMIUM: exe },

@@ -5,7 +5,7 @@ import { execSync } from "node:child_process";
 const BASE = new URL("./variants/baseline-head.js", import.meta.url);
 try {
   mkdirSync(new URL("./variants", import.meta.url), { recursive: true });
-  writeFileSync(BASE, execSync("git show main:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
+  writeFileSync(BASE, execSync("git show fdaf0c891a5ea3e245a081026e6d57fcc35cdd72:dist/index.js", { encoding: "utf8", maxBuffer: 1 << 24 }));
 } catch (e) { if (!existsSync(BASE)) throw e; }
 const names = process.argv.slice(2);
 const base = await import(new URL("./variants/baseline-head.js", import.meta.url).href);

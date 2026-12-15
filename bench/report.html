@@ -31,6 +31,7 @@
   input[type=range] { width: 100%; accent-color: var(--primary, #18181b); }
   .num { font-family: var(--font-mono, ui-monospace,monospace); font-size: 13px; }
   .legend { font-size: 12.5px; color: var(--muted-foreground, #52525b); display: flex; gap: 14px; flex-wrap: wrap; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
   .sw { display: inline-block; width: 11px; height: 11px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
 </style>
 </head>
@@ -67,11 +68,31 @@
   <button class="seg" id="r-node" aria-pressed="true">Node</button>
   <button class="seg" id="r-chrome" aria-pressed="false">Chrome V8</button>
 </div>
-<canvas id="bars" height="330" aria-label="Bar chart of encode and decode times"></canvas>
+<canvas id="bars" height="330" aria-label="Bar chart of encode and decode times" aria-describedby="timing-table-caption"></canvas>
+<table class="sr-only"><caption id="timing-table-caption">Paired sequence totals in ms (Node; baseline then improved). Chrome values are in the JS data and PERF.md.</caption>
+<thead><tr><th>Scenario</th><th>Encode base</th><th>Encode new</th><th>Decode base</th><th>Decode new</th></tr></thead>
+<tbody>
+<tr><td>typing</td><td>83.8</td><td>47.1</td><td>77.6</td><td>38.6</td></tr>
+<tr><td>keystrokes</td><td>53.8</td><td>31.2</td><td>50.3</td><td>27.5</td></tr>
+<tr><td>scroll16</td><td>56.4</td><td>49.6</td><td>48.3</td><td>43.7</td></tr>
+<tr><td>scrollOdd</td><td>8.2</td><td>8.6</td><td>2.1</td><td>3.0</td></tr>
+<tr><td>animation</td><td>29.8</td><td>30.4</td><td>14.1</td><td>12.3</td></tr>
+<tr><td>sceneCut</td><td>4.5</td><td>5.5</td><td>1.2</td><td>1.3</td></tr>
+<tr><td>photo</td><td>4.9</td><td>3.9</td><td>2.4</td><td>2.5</td></tr>
+<tr><td>static</td><td>6.1</td><td>6.1</td><td>5.5</td><td>5.6</td></tr>
+<tr><td>typingQ60</td><td>20.0</td><td>19.9</td><td>18.2</td><td>18.3</td></tr>
+<tr><td>typingQ95</td><td>13.8</td><td>12.8</td><td>13.6</td><td>15.2</td></tr>
+</tbody></table>
 <p class="sub" id="bars-note"></p>
 
 <h3>CPU profile — typing sequence (ms per 12-frame sequence)</h3>
-<canvas id="stack" height="150" aria-label="Stacked profile bars"></canvas>
+<canvas id="stack" height="150" aria-label="Stacked profile bars" aria-describedby="profile-table-caption"></canvas>
+<table class="sr-only"><caption id="profile-table-caption">Typing-sequence CPU profile, ms per 12-frame sequence by function family.</caption>
+<thead><tr><th>Build</th><th>remap</th><th>transformScan</th><th>patch</th><th>apply</th><th>other</th><th>total</th></tr></thead>
+<tbody>
+<tr><td>baseline</td><td>59.9</td><td>17.1</td><td>12.8</td><td>5.1</td><td>2.3</td><td>97.2</td></tr>
+<tr><td>improved</td><td>18.5</td><td>17.8</td><td>13.0</td><td>5.3</td><td>2.9</td><td>57.5</td></tr>
+</tbody></table>
 <div class="legend" id="stack-legend"></div>
 
 <h3>The remap decision, interactively</h3>

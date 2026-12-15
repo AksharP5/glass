@@ -73,9 +73,9 @@ tiny headers; camera/gallery JPEGs with EXIF hit this.
 
 ### B7 — Remap-attempt storm (perf/liveness, MEDIUM)
 Frames whose Huffman tables flip every frame *while coefficients also
-change* (remap can never win) cost **1.62 ms vs 0.09 ms encode (~18×)**
-at ~14 KB/frame in a synthetic alternating-DHT sequence — identical wire
-bytes (72.4 vs 72.5 KB), roundtrip exact. Scale this to 300 KB frames:
+change* (remap can never win) cost **1.29 ms vs 0.08 ms encode (~16×)**
+at ~14 KB/frame in a synthetic alternating-DHT sequence with identical
+coefficient plans in both arms — identical wire bytes (72.4 KB), roundtrip exact. Scale this to 300 KB frames:
 ~15–30 ms encode per frame of pure waste, every frame. The packet-API
 budget floor (`PERF.md`) does **not** prevent it, because a failed plain
 patch sets `length = full frame` which exceeds any floor; the stream
