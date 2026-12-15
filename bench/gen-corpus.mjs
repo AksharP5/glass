@@ -6,6 +6,8 @@ import { chromium } from "playwright-core";
 
 const exe = process.env.CHROMIUM || undefined; // playwright default when unset
 const browser = await chromium.launch({ executablePath: exe, args: ["--mute-audio", "--force-device-scale-factor=1"] });
+const corpus = {};
+try {
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 
 await page.setContent(`<canvas id=c width=1100 height=720></canvas><script>
@@ -73,7 +75,6 @@ async function grab(fn, args, q = 0.85) {
 }
 const b64 = (u8) => Buffer.from(u8).toString("base64");
 
-const corpus = {};
 // typing: small edits on a text page
 corpus.typing = [];
 for (let i = 0; i < 12; i++) corpus.typing.push(b64(await grab("textPage", ["h" + "ello world ".repeat(i % 3) + "x".repeat(i), 0])));
@@ -110,7 +111,9 @@ for (let i = 0; i < 6; i++) corpus.typingQ60.push(b64(await grab("textPage", ["q
 corpus.typingQ95 = [];
 for (let i = 0; i < 6; i++) corpus.typingQ95.push(b64(await grab("textPage", ["q95 " + "z".repeat(i * 3), 0], 0.95)));
 
-await browser.close();
+} finally {
+  await browser.close();
+}
 await mkdir(new URL("./corpus", import.meta.url), { recursive: true });
 const summary = {};
 for (const [k, frames] of Object.entries(corpus)) {

@@ -7,17 +7,19 @@ import { chromium } from "playwright-core";
 const exe = process.env.CHROMIUM || undefined; // playwright default when unset
 const server = spawn(process.execPath, ["example/server.js"], {
   cwd: fileURLToPath(new URL("..", import.meta.url)),
-  env: { ...process.env, CHROMIUM: exe },
+  env: { ...process.env, ...(exe ? { CHROMIUM: exe } : {}) },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let url = "";
 server.stdout.on("data", (d) => { url += d.toString(); });
 server.stderr.on("data", (d) => process.stderr.write("[server] " + d));
+let browser;
 try {
   for (let i = 0; i < 50 && !url.includes("http://"); i++) await new Promise((r) => setTimeout(r, 200));
+  if (!url.includes("http://")) throw new Error("example server did not print a URL within 10s; output so far: " + url.slice(0, 200));
   url = url.trim().split("\n")[0].trim();
   console.log("viewer:", url);
-  const browser = await chromium.launch({ executablePath: exe, args: ["--mute-audio"] });
+  browser = await chromium.launch({ executablePath: exe, args: ["--mute-audio"] });
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
@@ -41,7 +43,7 @@ try {
   const painted = after.vary > 10 && after.sum !== before.sum && !after.bodyText.includes("Disconnected");
   console.log(painted && !errors.length ? "E2E OK: frames painted, canvas changed, no console errors" : `E2E PROBLEM painted=${painted} errors=${errors.join(" | ")}`);
   if (!(painted && !errors.length)) process.exitCode = 1;
-  await browser.close();
 } finally {
+  if (browser) await browser.close().catch(() => {});
   server.kill();
 }

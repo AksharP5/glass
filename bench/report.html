@@ -71,18 +71,7 @@
 <canvas id="bars" height="330" aria-label="Bar chart of encode and decode times" aria-describedby="timing-table-caption"></canvas>
 <table class="sr-only"><caption id="timing-table-caption">Paired sequence totals in ms (Node; baseline then improved). Chrome values are in the JS data and PERF.md.</caption>
 <thead><tr><th>Scenario</th><th>Encode base</th><th>Encode new</th><th>Decode base</th><th>Decode new</th></tr></thead>
-<tbody>
-<tr><td>typing</td><td>83.8</td><td>47.1</td><td>77.6</td><td>38.6</td></tr>
-<tr><td>keystrokes</td><td>53.8</td><td>31.2</td><td>50.3</td><td>27.5</td></tr>
-<tr><td>scroll16</td><td>56.4</td><td>49.6</td><td>48.3</td><td>43.7</td></tr>
-<tr><td>scrollOdd</td><td>8.2</td><td>8.6</td><td>2.1</td><td>3.0</td></tr>
-<tr><td>animation</td><td>29.8</td><td>30.4</td><td>14.1</td><td>12.3</td></tr>
-<tr><td>sceneCut</td><td>4.5</td><td>5.5</td><td>1.2</td><td>1.3</td></tr>
-<tr><td>photo</td><td>4.9</td><td>3.9</td><td>2.4</td><td>2.5</td></tr>
-<tr><td>static</td><td>6.1</td><td>6.1</td><td>5.5</td><td>5.6</td></tr>
-<tr><td>typingQ60</td><td>20.0</td><td>19.9</td><td>18.2</td><td>18.3</td></tr>
-<tr><td>typingQ95</td><td>13.8</td><td>12.8</td><td>13.6</td><td>15.2</td></tr>
-</tbody></table>
+<tbody id="timing-body"></tbody></table>
 <p class="sub" id="bars-note"></p>
 
 <h3>CPU profile — typing sequence (ms per 12-frame sequence)</h3>
@@ -226,6 +215,15 @@ function drawBars(){
     (runtime === "node" ? "Node 22, paired interleaved rounds (median sequence totals). " : "Chrome V8 in-page, paired rounds. ") +
     (metric === "enc" ? "Encode: time in createEncoder/createStreamSender encode paths." : "Decode: time to reconstruct exact JPEGs.") +
     " Small-total scenarios (≤13 ms) are within run-to-run noise on this machine.";
+  const tb = document.getElementById("timing-body");
+  if (tb) tb.innerHTML = names.map(n => {
+    const d = data[n];
+    return `<tr><td>${n}</td><td>${d.enc[0].toFixed(1)}</td><td>${d.enc[1].toFixed(1)}</td><td>${d.dec[0].toFixed(1)}</td><td>${d.dec[1].toFixed(1)}</td></tr>`;
+  }).join("");
+  const cap = document.getElementById("timing-table-caption");
+  if (cap) cap.textContent = runtime === "node"
+    ? "Paired sequence totals in ms (Node; baseline then improved)."
+    : "Paired sequence totals in ms (Chrome V8; baseline then improved).";
 }
 function seg(id, group, fn){ document.getElementById(id).addEventListener("click", () => {
   for (const b of group) document.getElementById(b).setAttribute("aria-pressed", "false");

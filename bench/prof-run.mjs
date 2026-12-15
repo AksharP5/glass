@@ -9,6 +9,9 @@ const frames = corpus[name].map((f) => new Uint8Array(Buffer.from(f, "base64")))
 const reps = Number(repsStr || 30);
 for (let r = 0; r < reps; r++) {
   const enc = G.createEncoder(), dec = G.createDecoder();
-  for (const f of frames) dec.decode(enc.encode(f));
+  for (const f of frames) {
+    const out = dec.decode(enc.encode(f));
+    if (!out || out.length !== f.length) throw new Error("decode length mismatch in " + name);
+  }
 }
 console.log("done", name, reps);

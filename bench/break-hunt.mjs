@@ -206,7 +206,7 @@ function directed(G, label) {
   T("exif-header-remap-unavailable", () => {
     // Insert a 3000-byte APP1 segment after SOI of typing frames: jpegTables aborts (>2048).
     const frames = F("typing");
-    const exif = (f) => { const app = new Uint8Array(3004); app.set([255, 225, 11, 180]); for (let i = 4; i < app.length; i++) app[i] = 65 + (i % 20); const out = new Uint8Array(f.length + app.length); out.set(f.subarray(0, 2)); out.set(app, 2); out.set(f.subarray(2), 2 + app.length); return out; };
+    const exif = (f) => { const app = new Uint8Array(3004); app.set([255, 225, 11, 186]); for (let i = 4; i < app.length; i++) app[i] = 65 + (i % 20); const out = new Uint8Array(f.length + app.length); out.set(f.subarray(0, 2)); out.set(app, 2); out.set(f.subarray(2), 2 + app.length); return out; };
     const e0 = exif(frames[0]), e1 = exif(frames[1]);
     const enc = G.createEncoder(), dec = G.createDecoder();
     dec.decode(enc.encode(e0));

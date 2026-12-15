@@ -58,7 +58,7 @@ function pairedCorpus(name, count, fnB, fnM, rounds = 11) {
 }
 {
   const a = base.transformScan(frames[3], "remove"), b = mine.transformScan(frames[3], "remove");
-  if (!a.every((v, j) => v === b[j]) || a.length !== b.length) throw new Error("remove mismatch");
+  if (a.length !== b.length || !a.every((v, j) => v === b[j])) throw new Error("remove mismatch");
 }
 pairedCorpus("transformScan remove (all frames)", frames.length,
   () => { for (const f of frames) base.transformScan(f, "remove"); },
@@ -68,7 +68,7 @@ const scansAll = frames.map((f) => base.transformScan(f, "remove")).filter(Boole
 {
   const s = scansAll[3];
   const a = base.transformScan(s, "restore"), b = mine.transformScan(s, "restore");
-  if (!a.every((v, j) => v === b[j])) throw new Error("restore mismatch");
+  if (a.length !== b.length || !a.every((v, j) => v === b[j])) throw new Error("restore mismatch");
 }
 pairedCorpus("transformScan restore (all frames)", scansAll.length,
   () => { for (const s of scansAll) base.transformScan(s, "restore"); },
@@ -115,6 +115,8 @@ pairedCorpus("transformScan restore (all frames)", scansAll.length,
   typing.forEach((f, i) => { const p = enc.encode(f); if (i === 3) { pkt = p; } });
   prevScan = base.transformScan(typing[2], "remove");
   size = base.transformScan(typing[3], "remove").length;
+  const pktFlags = new DataView(pkt.buffer, pkt.byteOffset).getUint32(4);
+  if (!(pktFlags & 0x80000000) || !(pktFlags & 0x40000000) || (pktFlags & 0x20000000)) throw new Error("apply fixture is not a plain unstuffed patch");
   const view = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
   const oB = base.apply(view, prevScan, size, 0), oM = mine.apply(view, prevScan, size, 0);
   console.log(`apply typing3: outputs ${oB.every((v, j) => v === oM[j]) && oB.length === oM.length ? "IDENTICAL" : "DIFFER"}`);
