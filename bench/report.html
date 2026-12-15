@@ -87,6 +87,31 @@
   <p class="sub" style="margin-bottom:0">Shipped policy: <span class="num">clamp(len/16, 4 KiB, 16 KiB)</span> for the one-shot encoder; the stream sender keeps its link-derived budget (slow link ⇒ remap pays). CPU figures from measured detail runs.</p>
 </div>
 
+<h3>Break scenarios found in the original implementation</h3>
+<p class="sub">Full write-up with reproduction commands: <span class="num">BREAK.md</span>. Headline: no correctness break under the documented contract (honest encoder + reliable ordered transport); breaks need a corrupting/lossy peer or particular JPEG content. 4000 seeded packet mutations against the primed original decoder:</p>
+<div style="display:flex;height:26px;border-radius:8px;overflow:hidden;border:1px solid var(--border)" role="img" aria-label="Mutation outcomes: 49.9 percent silently wrong, 40.6 percent RangeError, 6.4 percent null, 3.2 percent still correct">
+  <div style="width:49.9%;background:var(--destructive);color:var(--destructive-foreground);font-size:11.5px;display:flex;align-items:center;justify-content:center">49.9% silently wrong</div>
+  <div style="width:40.6%;background:var(--chart-2);color:var(--chart-2);font-size:11.5px;display:flex;align-items:center;justify-content:center"><span style="color:var(--foreground)">40.6% RangeError</span></div>
+  <div style="width:6.4%;background:var(--chart-3);font-size:11.5px;display:flex;align-items:center;justify-content:center"><span style="color:var(--foreground)">6.4% null</span></div>
+  <div style="width:3.1%;background:var(--success);font-size:11.5px;display:flex;align-items:center;justify-content:center"><span style="color:var(--foreground)">3.2%</span></div>
+</div>
+<div class="wrap" style="margin-top:10px"><table>
+  <thead><tr><th>#</th><th>Break scenario</th><th>Trigger</th><th>Effect</th></tr></thead>
+  <tbody>
+    <tr><td class="num">B1</td><td>Silent corruption — no integrity check</td><td>in-bounds packet mutation</td><td>81% of run-stream mutations paint wrong pixels, no error</td></tr>
+    <tr><td class="num">B2</td><td>Duplicate packet poisons decoder reference</td><td>duplicated patch packet</td><td>next legitimate patch also null; needs refresh</td></tr>
+    <tr><td class="num">B3</td><td>Stream sender deadlock on loss</td><td>5 lost chunks/replies</td><td>window exhausted forever; no timeout in library</td></tr>
+    <tr><td class="num">B4</td><td>Restart-marker JPEGs</td><td>FFD0 in scan</td><td>13× wire blowup (roundtrip still exact)</td></tr>
+    <tr><td class="num">B5</td><td>Progressive / multi-scan JPEGs</td><td>second SOS</td><td>13× wire blowup</td></tr>
+    <tr><td class="num">B6</td><td>EXIF-size headers</td><td>header &gt; 2048 B</td><td>remap disabled; ~4.5× wire on affected frames</td></tr>
+    <tr><td class="num">B7</td><td>Remap-attempt storm</td><td>DHT flips + new coefficients</td><td>18× encode CPU, zero wire benefit</td></tr>
+    <tr><td class="num">B8</td><td>Peer-declared 8 MiB allocation</td><td>68-byte first chunk</td><td>+8 MB allocated on untrusted header</td></tr>
+    <tr><td class="num">B9</td><td>Sub-minimum copy runs accepted</td><td>crafted patch</td><td>decoder-only; bounded by oversized guard</td></tr>
+    <tr><td class="num">B10</td><td>Continuing after failed send</td><td>send() throws, ignored</td><td>0 wrong frames, but frame identity desyncs</td></tr>
+  </tbody>
+</table></div>
+<p class="sub">Verified robust: 1500-pair roundtrip fuzz ×2 implementations (0 failures), 0 non-RangeError exceptions in 4000 mutations, transport tampering never paints a wrong frame, sequence wrap-around, exotic sampling/selector JPEGs, scroll-padding edges.</p>
+
 <h3>Experiment ledger</h3>
 <div class="wrap"><table>
   <thead><tr><th>Experiment</th><th>Measured</th><th>Verdict</th></tr></thead>
